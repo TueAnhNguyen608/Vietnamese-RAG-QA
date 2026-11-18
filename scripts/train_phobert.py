@@ -53,7 +53,7 @@ def train():
         per_device_train_batch_size=16,
         num_train_epochs=3,
         weight_decay=0.01,
-        warmup_ratio=0.1,
+        warmup_steps=300,
         save_strategy="epoch",
         save_total_limit=1,
         fp16=torch.cuda.is_available(),
