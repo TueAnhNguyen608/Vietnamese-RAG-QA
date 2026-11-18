@@ -1,110 +1,111 @@
 import json
 import os
 import time
-import torch
 import numpy as np
-from tqdm import tqdm
+import torch
 from pyvi import ViTokenizer
-from transformers import AutoTokenizer, AutoModelForQuestionAnswering
+from tqdm import tqdm
+from transformers import AutoModelForQuestionAnswering, AutoTokenizer
 
-from src.evaluation.metrics import evaluate_predictions, compute_f1
-
+from src.evaluation.metrics import compute_em_f1
 
 MODEL_PATH = "./models/phobert-viquad-final"
-OUTPUT_DIR = "./results"
+MAX_LENGTH = 256
+DOC_STRIDE = 64
+MAX_ANSWER_LENGTH = 50
+N_BEST_SIZE = 20
 
 
-def segment_vi(text: str) -> str:
+def segment_text(text: str) -> str:
+    if not text or not text.strip():
+        return ""
     return ViTokenizer.tokenize(text)
 
 
-def predict_single(
-    question: str,
-    context: str,
-    tokenizer,
-    model,
-    device: torch.device,
-    max_length: int = 256,
-    stride: int = 128,
-    null_score_diff_threshold: float = 0.0,
-) -> str:
-    """
-    Dự đoán câu trả lời trích xuất bằng PhoBERT với cơ chế Sliding Window
-    và ngưỡng phân biệt câu hỏi không có đáp án (No-Answer).
-    """
-    q_seg = segment_vi(question)
-    c_seg = segment_vi(context)
+def clean_phobert_answer(text: str) -> str:
+    """Chuyển chuỗi token PhoBERT (có dấu '_' nối từ) về văn bản tiếng Việt tự nhiên."""
+    text = text.replace("<s>", "").replace("</s>", "").replace("<pad>", "").replace("<unk>", "")
+    text = text.replace("_", " ")
+    # Chuẩn hóa khoảng trắng trước dấu câu
+    for punct in [".", ",", "!", "?", ":", ";", ")", "]", "}"]:
+        text = text.replace(f" {punct}", punct)
+    for punct in ["(", "[", "{"]:
+        text = text.replace(f"{punct} ", punct)
+    return " ".join(text.split()).strip()
+
+
+def predict_single(question: str, context: str, tokenizer, model, device) -> str:
+    """Dự đoán câu trả lời cho 1 cặp (question, context) dùng sliding window (không cần offset_mapping)."""
+    q_seg = segment_text(question)
+    c_seg = segment_text(context)
 
     inputs = tokenizer(
         q_seg,
         c_seg,
-        max_length=max_length,
+        max_length=MAX_LENGTH,
         truncation="only_second",
-        stride=stride,
+        stride=DOC_STRIDE,
         return_overflowing_tokens=True,
-        return_offsets_mapping=True,
         padding="max_length",
         return_tensors="pt",
     )
 
-    offset_mapping = inputs.pop("offset_mapping").numpy()
-    inputs.pop("overflow_to_sample_mapping")
-
-    input_ids = inputs["input_ids"].to(device)
-    attention_mask = inputs["attention_mask"].to(device)
-
-    with torch.no_grad():
-        outputs = model(input_ids=input_ids, attention_mask=attention_mask)
-        start_logits = outputs.start_logits.cpu().numpy()
-        end_logits = outputs.end_logits.cpu().numpy()
+    input_ids_all = inputs["input_ids"]
+    attention_mask_all = inputs["attention_mask"]
 
     best_score = -1e9
     best_answer = ""
-    min_null_score = 1e9
+    null_score = 1e9
 
-    for i in range(len(input_ids)):
-        s_logits = start_logits[i]
-        e_logits = end_logits[i]
-        offsets = offset_mapping[i]
-        sequence_ids = inputs.sequence_ids(i)
+    with torch.no_grad():
+        outputs = model(
+            input_ids=input_ids_all.to(device),
+            attention_mask=attention_mask_all.to(device),
+        )
+        start_logits_all = outputs.start_logits.cpu().numpy()
+        end_logits_all = outputs.end_logits.cpu().numpy()
 
-        # Điểm cho trường hợp không có đáp án (token <s> ở vị trí 0)
-        null_score = float(s_logits[0] + e_logits[0])
-        if null_score < min_null_score:
-            min_null_score = null_score
+    for i in range(len(input_ids_all)):
+        input_ids = input_ids_all[i].tolist()
+        start_logits = start_logits_all[i]
+        end_logits = end_logits_all[i]
 
-        # Tìm các vị trí token thuộc phần context (sequence_id == 1)
-        context_indices = [idx for idx, seq_id in enumerate(sequence_ids) if seq_id == 1]
-        if not context_indices:
+        # Điểm cho trường hợp không có câu trả lời (vị trí <s> = index 0)
+        cls_score = float(start_logits[0] + end_logits[0])
+        if cls_score < null_score:
+            null_score = cls_score
+
+        # Tìm vị trí bắt đầu và kết thúc của phần context trong chuỗi token PhoBERT:
+        # Cấu trúc PhoBERT: <s> question </s> </s> context </s>
+        sep_positions = [idx for idx, tok_id in enumerate(input_ids) if tok_id == tokenizer.sep_token_id]
+        if len(sep_positions) < 3:
+            continue
+        context_start = sep_positions[1] + 1
+        context_end = sep_positions[2] - 1
+
+        if context_start > context_end:
             continue
 
-        ctx_start, ctx_end = context_indices[0], context_indices[-1]
-
-        # Lấy top 20 start/end logits để tối ưu tốc độ
-        start_indexes = np.argsort(s_logits)[-20:][::-1]
-        end_indexes = np.argsort(e_logits)[-20:][::-1]
+        start_indexes = np.argsort(start_logits)[-1 : -N_BEST_SIZE - 1 : -1].tolist()
+        end_indexes = np.argsort(end_logits)[-1 : -N_BEST_SIZE - 1 : -1].tolist()
 
         for start_idx in start_indexes:
-            if start_idx < ctx_start or start_idx > ctx_end:
-                continue
             for end_idx in end_indexes:
-                if end_idx < start_idx or end_idx > ctx_end:
+                if start_idx < context_start or end_idx > context_end:
                     continue
-                if end_idx - start_idx + 1 > 50:  # Giới hạn độ dài đáp án tối đa 50 tokens
+                if end_idx < start_idx or (end_idx - start_idx + 1) > MAX_ANSWER_LENGTH:
                     continue
 
-                score = float(s_logits[start_idx] + e_logits[end_idx])
+                score = float(start_logits[start_idx] + end_logits[end_idx])
                 if score > best_score:
                     best_score = score
-                    char_start = offsets[start_idx][0]
-                    char_end = offsets[end_idx][1]
-                    # Chuyển từ văn bản đã tách từ về dạng tự nhiên
-                    raw_span = c_seg[char_start:char_end]
-                    best_answer = raw_span.replace("_", " ").strip()
+                    raw_span = tokenizer.decode(input_ids[start_idx : end_idx + 1], skip_special_tokens=True)
+                    best_answer = clean_phobert_answer(raw_span)
 
-    # So sánh điểm câu trả lời tốt nhất với điểm No-Answer
-    if (best_score - min_null_score) < null_score_diff_threshold:
+    # Nếu điểm không có đáp án cao hơn điểm đáp án tốt nhất -> trả về rỗng
+    if null_score > best_score:
         return ""
+
     return best_answer
 
 
@@ -114,60 +115,67 @@ def run_eval_on_split(split_name: str, data_path: str, tokenizer, model, device)
     print(f"{'='*60}")
 
     with open(data_path, "r", encoding="utf-8") as f:
-        dataset = json.load(f)
+        data = json.load(f)
 
-    predictions = []
-    error_cases = []
+    total_em = 0.0
+    total_f1 = 0.0
+    ans_em, ans_f1, ans_count = 0.0, 0.0, 0
+    unans_em, unans_count = 0.0, 0
+
     start_time = time.time()
 
-    for sample in tqdm(dataset, desc=f"Evaluating {split_name}"):
-        question = sample["question"]
-        context = sample["context"]
-
-        # Lấy danh sách đáp án chuẩn từ cấu trúc UIT-ViQuAD 2.0
-        answers_obj = sample.get("answers", {})
-        if isinstance(answers_obj, dict):
-            gold_answers = answers_obj.get("text", [])
-        elif isinstance(answers_obj, list):
-            gold_answers = [a["text"] for a in answers_obj if "text" in a]
-        else:
-            gold_answers = []
+    for item in tqdm(data, desc=f"Evaluating {split_name}"):
+        question = item["question"]
+        context = item["context"]
+        answers_obj = item.get("answers", {})
+        gold_answers = answers_obj.get("text", []) if isinstance(answers_obj, dict) else []
+        is_impossible = item.get("is_impossible", len(gold_answers) == 0)
 
         pred_answer = predict_single(question, context, tokenizer, model, device)
+        scores = compute_em_f1(pred_answer, gold_answers)
 
-        record = {
-            "id": sample.get("id", ""),
-            "question": question,
-            "context": context,
-            "gold_answers": gold_answers,
-            "pred_answer": pred_answer,
-        }
-        predictions.append(record)
+        total_em += scores["em"]
+        total_f1 += scores["f1"]
 
-        # Lưu lại các mẫu dự đoán sai (F1 < 0.5) để phục vụ phân tích lỗi trong báo cáo
-        valid_golds = [g for g in gold_answers if g.strip() != ""] or [""]
-        f1 = max(compute_f1(g, pred_answer) for g in valid_golds)
-        if f1 < 0.5 and len(error_cases) < 50:
-            error_cases.append(record)
+        if is_impossible or len(gold_answers) == 0:
+            unans_count += 1
+            unans_em += scores["em"]
+        else:
+            ans_count += 1
+            ans_em += scores["em"]
+            ans_f1 += scores["f1"]
 
     elapsed = time.time() - start_time
-    metrics = evaluate_predictions(predictions)
-    metrics["avg_latency_ms"] = round((elapsed / len(dataset)) * 1000, 2)
-    metrics["total_time_sec"] = round(elapsed, 2)
+    n = len(data)
+    avg_latency_ms = (elapsed / n) * 1000
 
-    print(f"\n>>> KẾT QUẢ {split_name.upper()} <<<")
-    for k, v in metrics.items():
-        print(f"  - {k}: {v}")
+    results = {
+        "split": split_name,
+        "total_samples": n,
+        "overall_em": round((total_em / n) * 100, 2),
+        "overall_f1": round((total_f1 / n) * 100, 2),
+        "answerable_count": ans_count,
+        "answerable_em": round((ans_em / max(ans_count, 1)) * 100, 2),
+        "answerable_f1": round((ans_f1 / max(ans_count, 1)) * 100, 2),
+        "unanswerable_count": unans_count,
+        "unanswerable_em_no_ans_acc": round((unans_em / max(unans_count, 1)) * 100, 2),
+        "avg_latency_ms": round(avg_latency_ms, 2),
+        "total_time_sec": round(elapsed, 1),
+    }
 
-    os.makedirs(OUTPUT_DIR, exist_ok=True)
-    with open(f"{OUTPUT_DIR}/phobert_{split_name}_metrics.json", "w", encoding="utf-8") as f:
-        json.dump(metrics, f, ensure_ascii=False, indent=2)
+    print(f"\nKết quả đánh giá PhoBERT trên tập {split_name.upper()}:")
+    print(f"  - Overall EM         : {results['overall_em']}%")
+    print(f"  - Overall F1         : {results['overall_f1']}%")
+    print(f"  - Answerable EM / F1 : {results['answerable_em']}% / {results['answerable_f1']}% ({ans_count} câu)")
+    print(f"  - Unanswerable EM    : {results['unanswerable_em_no_ans_acc']}% ({unans_count} câu)")
+    print(f"  - Độ trễ trung bình  : {results['avg_latency_ms']} ms/câu (Tổng: {results['total_time_sec']}s)")
 
-    with open(f"{OUTPUT_DIR}/phobert_{split_name}_errors.json", "w", encoding="utf-8") as f:
-        json.dump(error_cases, f, ensure_ascii=False, indent=2)
-
-    print(f"Đã lưu kết quả tại {OUTPUT_DIR}/phobert_{split_name}_metrics.json")
-    print(f"Đã lưu 50 mẫu lỗi điển hình tại {OUTPUT_DIR}/phobert_{split_name}_errors.json")
+    os.makedirs("results", exist_ok=True)
+    out_file = f"results/phobert_eval_{split_name}.json"
+    with open(out_file, "w", encoding="utf-8") as f:
+        json.dump(results, f, ensure_ascii=False, indent=2)
+    print(f"Đã lưu báo cáo chi tiết vào: {out_file}")
+    return results
 
 
 def main():
@@ -181,7 +189,6 @@ def main():
     model = AutoModelForQuestionAnswering.from_pretrained(MODEL_PATH).to(device)
     model.eval()
 
-    # Đánh giá lần lượt trên validation và test
     for split_name, path in [
         ("validation", "data/raw/validation.json"),
         ("test", "data/raw/test.json"),
