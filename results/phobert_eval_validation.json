@@ -1,0 +1,24 @@
+{
+  "model": "PhoBERT-base (Fine-tuned UIT-ViQuAD 2.0)",
+  "split": "validation",
+  "device": "cuda",
+  "total_samples": 3814,
+  "avg_latency_ms": 18.41,
+  "total_inference_sec": 70.22,
+  "default_threshold_0": {
+    "threshold": 0.0,
+    "overall_em": 45.67,
+    "overall_f1": 57.06,
+    "answerable_em": 48.55,
+    "answerable_f1": 64.91,
+    "unanswerable_em": 39.1
+  },
+  "tuned_optimal_threshold": {
+    "threshold": 0.5,
+    "overall_em": 45.25,
+    "overall_f1": 57.45,
+    "answerable_em": 50.25,
+    "answerable_f1": 67.78,
+    "unanswerable_em": 33.85
+  }
+}
