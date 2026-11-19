@@ -1,0 +1,206 @@
+import gc
+import json
+import os
+import random
+import time
+import numpy as np
+import torch
+from tqdm import tqdm
+
+from src.embedding.embedder import BGEEmbedder
+from src.evaluation.metrics import compute_em_f1
+from src.rag.generator import QwenRAGGenerator
+from src.retrieval.hybrid import HybridRetriever
+from src.retrieval.reranker import BGEReranker
+
+EVAL_SAMPLE_SIZE = 500
+RANDOM_SEED = 42
+
+
+def compute_retrieval_metrics(ranked_lists: list[list[int]], gold_doc_ids: list[int]) -> dict[str, float]:
+    r1, r3, r5, mrr = 0.0, 0.0, 0.0, 0.0
+    n = len(gold_doc_ids)
+    for hits, gold_id in zip(ranked_lists, gold_doc_ids):
+        if gold_id in hits[:1]:
+            r1 += 1.0
+        if gold_id in hits[:3]:
+            r3 += 1.0
+        if gold_id in hits[:5]:
+            r5 += 1.0
+        if gold_id in hits[:10]:
+            rank = hits[:10].index(gold_id) + 1
+            mrr += 1.0 / rank
+    return {
+        "recall@1": round((r1 / n) * 100, 2),
+        "recall@3": round((r3 / n) * 100, 2),
+        "recall@5": round((r5 / n) * 100, 2),
+        "mrr@10": round((mrr / n) * 100, 2),
+    }
+
+
+def stratified_sample_with_idx(data: list[dict], sample_size: int, seed: int = 42) -> list[tuple[int, dict]]:
+    rng = random.Random(seed)
+    indexed = list(enumerate(data))
+    ans = [(i, x) for i, x in indexed if len(x.get("answers", {}).get("text", [])) > 0]
+    unans = [(i, x) for i, x in indexed if len(x.get("answers", {}).get("text", [])) == 0]
+
+    n_ans = int(sample_size * (len(ans) / len(data)))
+    n_unans = sample_size - n_ans
+
+    sampled = rng.sample(ans, n_ans) + rng.sample(unans, n_unans)
+    rng.shuffle(sampled)
+    return sampled
+
+
+def main():
+    data_path = "data/raw/validation.json"
+    with open(data_path, "r", encoding="utf-8") as f:
+        val_data = json.load(f)
+
+    # 1. Xây dựng kho tri thức (Unique Contexts) từ tập Validation
+    unique_contexts = list(dict.fromkeys(item["context"] for item in val_data))
+    ctx_to_id = {ctx: idx for idx, ctx in enumerate(unique_contexts)}
+    gold_doc_ids = [ctx_to_id[item["context"]] for item in val_data]
+    questions = [item["question"] for item in val_data]
+    print(f"Tổng số đoạn văn duy nhất trong Knowledge Base: {len(unique_contexts)} đoạn.")
+
+    # 2. Mã hóa vector bằng BAAI/bge-m3
+    print("Đang nạp BAAI/bge-m3 để lập chỉ mục FAISS...")
+    embedder = BGEEmbedder("BAAI/bge-m3")
+    doc_embeddings = embedder.encode_documents(unique_contexts, batch_size=32)
+    query_embeddings = embedder.encode_queries(questions, batch_size=64)
+
+    retriever = HybridRetriever(unique_contexts, doc_embeddings)
+
+    # 3. Đánh giá Retrieval trên toàn bộ 3,814 câu hỏi (Ablation Study)
+    print("Đang đánh giá Retrieval (BM25 vs Dense FAISS vs Hybrid RRF) trên 3,814 câu...")
+    t0 = time.time()
+    bm25_lists, dense_lists, hybrid_lists = [], [], []
+    for i, q in enumerate(questions):
+        bm25_hits = [idx for idx, _ in retriever.search_bm25(q, top_k=10)]
+        dense_hits = [idx for idx, _ in retriever.search_dense(query_embeddings[i], top_k=10)]
+        hybrid_hits = [idx for idx, _ in retriever.search_hybrid(q, query_embeddings[i], top_k=10)]
+        bm25_lists.append(bm25_hits)
+        dense_lists.append(dense_hits)
+        hybrid_lists.append(hybrid_hits)
+    retrieval_avg_ms = round(((time.time() - t0) / len(questions)) * 1000, 2)
+
+    # 4. Batch Reranking bằng BAAI/bge-reranker-v2-m3 trên Top-10 Hybrid
+    print("Đang nạp BAAI/bge-reranker-v2-m3 (Batch FP16) để tinh chỉnh thứ hạng...")
+    reranker = BGEReranker("BAAI/bge-reranker-v2-m3")
+    t_rerank = time.time()
+    reranked_scored = reranker.rerank_batch(questions, hybrid_lists, unique_contexts, top_k=5, batch_size=64)
+    reranked_lists = [[idx for idx, _ in row] for row in reranked_scored]
+    rerank_avg_ms = round(((time.time() - t_rerank) / len(questions)) * 1000, 2)
+
+    retrieval_report = {
+        "bm25_sparse": compute_retrieval_metrics(bm25_lists, gold_doc_ids),
+        "bge_m3_dense": compute_retrieval_metrics(dense_lists, gold_doc_ids),
+        "hybrid_rrf": compute_retrieval_metrics(hybrid_lists, gold_doc_ids),
+        "hybrid_plus_reranker": compute_retrieval_metrics(reranked_lists, gold_doc_ids),
+        "avg_hybrid_retrieval_ms": retrieval_avg_ms,
+        "avg_rerank_ms": rerank_avg_ms,
+    }
+
+    # Giải phóng sạch VRAM trước khi nạp Qwen2.5-7B-Instruct
+    del embedder, reranker
+    gc.collect()
+    torch.cuda.empty_cache()
+
+    # 5. Đánh giá End-to-End RAG Generation với Qwen2.5-7B-Instruct (4-bit)
+    sampled_pairs = stratified_sample_with_idx(val_data, EVAL_SAMPLE_SIZE, seed=RANDOM_SEED)
+    print(f"\nĐang nạp Qwen2.5-7B-Instruct (4-bit) để đánh giá RAG trên {len(sampled_pairs)} mẫu chuẩn...")
+    generator = QwenRAGGenerator("Qwen/Qwen2.5-7B-Instruct")
+
+    total_em, total_f1 = 0.0, 0.0
+    ans_em, ans_f1, ans_count = 0.0, 0.0, 0
+    unans_em, unans_count = 0.0, 0
+    hallucination_count = 0
+    gen_latencies = []
+    sample_predictions = []
+
+    for orig_idx, item in tqdm(sampled_pairs, desc="RAG End-to-End Generation"):
+        top3_doc_ids = reranked_lists[orig_idx][:3]
+        top3_contexts = [unique_contexts[d_id] for d_id in top3_doc_ids]
+        gold_doc_id = gold_doc_ids[orig_idx]
+
+        gold_answers = item.get("answers", {}).get("text", [])
+        is_impossible = len(gold_answers) == 0
+
+        t_gen = time.time()
+        pred_answer = generator.generate(item["question"], top3_contexts, max_new_tokens=48)
+        gen_latencies.append((time.time() - t_gen) * 1000)
+
+        scores = compute_em_f1(pred_answer, gold_answers)
+        total_em += scores["em"]
+        total_f1 += scores["f1"]
+
+        if is_impossible:
+            unans_count += 1
+            unans_em += scores["em"]
+            if pred_answer.strip() != "":
+                hallucination_count += 1
+        else:
+            ans_count += 1
+            ans_em += scores["em"]
+            ans_f1 += scores["f1"]
+
+        if len(sample_predictions) < 30:
+            sample_predictions.append(
+                {
+                    "question": item["question"],
+                    "gold_answers": gold_answers,
+                    "rag_prediction": pred_answer,
+                    "retrieved_gold_in_top3": gold_doc_id in top3_doc_ids,
+                    "em": scores["em"],
+                    "f1": round(scores["f1"], 4),
+                }
+            )
+
+    n_eval = len(sampled_pairs)
+    avg_gen_ms = round(float(np.mean(gen_latencies)), 2)
+    end_to_end_ms = round(retrieval_avg_ms + rerank_avg_ms + avg_gen_ms, 2)
+
+    final_report = {
+        "pipeline": "2-Stage RAG (BM25 + BGE-M3 FAISS + BGE-Reranker-v2-m3 + Qwen2.5-7B-4bit)",
+        "retrieval_full_validation_3814": retrieval_report,
+        "generation_stratified_eval": {
+            "sample_size": n_eval,
+            "seed": RANDOM_SEED,
+            "overall_em": round((total_em / n_eval) * 100, 2),
+            "overall_f1": round((total_f1 / n_eval) * 100, 2),
+            "answerable_count": ans_count,
+            "answerable_em": round((ans_em / max(ans_count, 1)) * 100, 2),
+            "answerable_f1": round((ans_f1 / max(ans_count, 1)) * 100, 2),
+            "unanswerable_count": unans_count,
+            "unanswerable_em_abstention_acc": round((unans_em / max(unans_count, 1)) * 100, 2),
+            "hallucination_rate": round((hallucination_count / max(unans_count, 1)) * 100, 2),
+            "avg_generation_ms": avg_gen_ms,
+            "end_to_end_latency_ms": end_to_end_ms,
+        },
+        "qualitative_examples": sample_predictions,
+    }
+
+    print(f"\n{'='*70}")
+    print("BÁO CÁO ĐÁNH GIÁ PIPELINE RAG (HYBRID RETRIEVAL + RERANK + QWEN2.5-7B)")
+    print(f"{'='*70}")
+    print("[1] Retrieval Ablation Study (Toàn bộ 3,814 câu Validation):")
+    for k, v in retrieval_report.items():
+        if isinstance(v, dict):
+            print(f"    - {k:22s}: R@1={v['recall@1']}% | R@3={v['recall@3']}% | R@5={v['recall@5']}% | MRR={v['mrr@10']}%")
+    print(f"\n[2] End-to-End QA Performance ({n_eval} mẫu phân tầng chuẩn):")
+    g = final_report["generation_stratified_eval"]
+    print(f"    - Overall EM / F1            : {g['overall_em']}% / {g['overall_f1']}%")
+    print(f"    - Answerable EM / F1         : {g['answerable_em']}% / {g['answerable_f1']}%")
+    print(f"    - Unanswerable EM (Chống bịa): {g['unanswerable_em_abstention_acc']}% (Hallucination Rate: {g['hallucination_rate']}%)")
+    print(f"    - End-to-End Latency         : {g['end_to_end_latency_ms']} ms/câu")
+
+    os.makedirs("results", exist_ok=True)
+    out_path = "results/rag_eval_validation.json"
+    with open(out_path, "w", encoding="utf-8") as f:
+        json.dump(final_report, f, ensure_ascii=False, indent=2)
+    print(f"\nĐã lưu báo cáo RAG chi tiết tại: {out_path}")
+
+
+if __name__ == "__main__":
+    main()
