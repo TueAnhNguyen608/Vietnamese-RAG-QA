@@ -7,6 +7,7 @@ import numpy as np
 import torch
 from tqdm import tqdm
 
+from src.configs.settings import settings
 from src.embedding.embedder import BGEEmbedder
 from src.evaluation.metrics import compute_em_f1
 from src.rag.generator import QwenRAGGenerator
@@ -52,66 +53,16 @@ def stratified_sample_with_idx(data: list[dict], sample_size: int, seed: int = 4
     return sampled
 
 
-def main():
-    data_path = "data/raw/validation.json"
-    with open(data_path, "r", encoding="utf-8") as f:
-        val_data = json.load(f)
-
-    # 1. Xây dựng kho tri thức (Unique Contexts) từ tập Validation
-    unique_contexts = list(dict.fromkeys(item["context"] for item in val_data))
-    ctx_to_id = {ctx: idx for idx, ctx in enumerate(unique_contexts)}
-    gold_doc_ids = [ctx_to_id[item["context"]] for item in val_data]
-    questions = [item["question"] for item in val_data]
-    print(f"Tổng số đoạn văn duy nhất trong Knowledge Base: {len(unique_contexts)} đoạn.")
-
-    # 2. Mã hóa vector bằng BAAI/bge-m3
-    print("Đang nạp BAAI/bge-m3 để lập chỉ mục FAISS...")
-    embedder = BGEEmbedder("BAAI/bge-m3")
-    doc_embeddings = embedder.encode_documents(unique_contexts, batch_size=32)
-    query_embeddings = embedder.encode_queries(questions, batch_size=64)
-
-    retriever = HybridRetriever(unique_contexts, doc_embeddings)
-
-    # 3. Đánh giá Retrieval trên toàn bộ 3,814 câu hỏi (Ablation Study)
-    print("Đang đánh giá Retrieval (BM25 vs Dense FAISS vs Hybrid RRF) trên 3,814 câu...")
-    t0 = time.time()
-    bm25_lists, dense_lists, hybrid_lists = [], [], []
-    for i, q in enumerate(questions):
-        bm25_hits = [idx for idx, _ in retriever.search_bm25(q, top_k=10)]
-        dense_hits = [idx for idx, _ in retriever.search_dense(query_embeddings[i], top_k=10)]
-        hybrid_hits = [idx for idx, _ in retriever.search_hybrid(q, query_embeddings[i], top_k=10)]
-        bm25_lists.append(bm25_hits)
-        dense_lists.append(dense_hits)
-        hybrid_lists.append(hybrid_hits)
-    retrieval_avg_ms = round(((time.time() - t0) / len(questions)) * 1000, 2)
-
-    # 4. Batch Reranking bằng BAAI/bge-reranker-v2-m3 trên Top-10 Hybrid
-    print("Đang nạp BAAI/bge-reranker-v2-m3 (Batch FP16) để tinh chỉnh thứ hạng...")
-    reranker = BGEReranker("BAAI/bge-reranker-v2-m3")
-    t_rerank = time.time()
-    reranked_scored = reranker.rerank_batch(questions, hybrid_lists, unique_contexts, top_k=5, batch_size=64)
-    reranked_lists = [[idx for idx, _ in row] for row in reranked_scored]
-    rerank_avg_ms = round(((time.time() - t_rerank) / len(questions)) * 1000, 2)
-
-    retrieval_report = {
-        "bm25_sparse": compute_retrieval_metrics(bm25_lists, gold_doc_ids),
-        "bge_m3_dense": compute_retrieval_metrics(dense_lists, gold_doc_ids),
-        "hybrid_rrf": compute_retrieval_metrics(hybrid_lists, gold_doc_ids),
-        "hybrid_plus_reranker": compute_retrieval_metrics(reranked_lists, gold_doc_ids),
-        "avg_hybrid_retrieval_ms": retrieval_avg_ms,
-        "avg_rerank_ms": rerank_avg_ms,
-    }
-
-    # Giải phóng sạch VRAM trước khi nạp Qwen2.5-7B-Instruct
-    del embedder, reranker
-    gc.collect()
-    torch.cuda.empty_cache()
-
-    # 5. Đánh giá End-to-End RAG Generation với Qwen2.5-7B-Instruct (4-bit)
-    sampled_pairs = stratified_sample_with_idx(val_data, EVAL_SAMPLE_SIZE, seed=RANDOM_SEED)
-    print(f"\nĐang nạp Qwen2.5-7B-Instruct (4-bit) để đánh giá RAG trên {len(sampled_pairs)} mẫu chuẩn...")
-    generator = QwenRAGGenerator("Qwen/Qwen2.5-7B-Instruct")
-
+def evaluate_generator(
+    generator: QwenRAGGenerator,
+    sampled_pairs: list[tuple[int, dict]],
+    reranked_lists: list[list[int]],
+    unique_contexts: list[str],
+    gold_doc_ids: list[int],
+    retrieval_avg_ms: float,
+    rerank_avg_ms: float,
+    label: str,
+) -> tuple[dict, list[dict]]:
     total_em, total_f1 = 0.0, 0.0
     ans_em, ans_f1, ans_count = 0.0, 0.0, 0
     unans_em, unans_count = 0.0, 0
@@ -119,7 +70,7 @@ def main():
     gen_latencies = []
     sample_predictions = []
 
-    for orig_idx, item in tqdm(sampled_pairs, desc="RAG End-to-End Generation"):
+    for orig_idx, item in tqdm(sampled_pairs, desc=f"Evaluating {label}"):
         top3_doc_ids = reranked_lists[orig_idx][:3]
         top3_contexts = [unique_contexts[d_id] for d_id in top3_doc_ids]
         gold_doc_id = gold_doc_ids[orig_idx]
@@ -161,45 +112,120 @@ def main():
     avg_gen_ms = round(float(np.mean(gen_latencies)), 2)
     end_to_end_ms = round(retrieval_avg_ms + rerank_avg_ms + avg_gen_ms, 2)
 
-    final_report = {
-        "pipeline": "2-Stage RAG (BM25 + BGE-M3 FAISS + BGE-Reranker-v2-m3 + Qwen2.5-7B-4bit)",
-        "retrieval_full_validation_3814": retrieval_report,
-        "generation_stratified_eval": {
-            "sample_size": n_eval,
-            "seed": RANDOM_SEED,
-            "overall_em": round((total_em / n_eval) * 100, 2),
-            "overall_f1": round((total_f1 / n_eval) * 100, 2),
-            "answerable_count": ans_count,
-            "answerable_em": round((ans_em / max(ans_count, 1)) * 100, 2),
-            "answerable_f1": round((ans_f1 / max(ans_count, 1)) * 100, 2),
-            "unanswerable_count": unans_count,
-            "unanswerable_em_abstention_acc": round((unans_em / max(unans_count, 1)) * 100, 2),
-            "hallucination_rate": round((hallucination_count / max(unans_count, 1)) * 100, 2),
-            "avg_generation_ms": avg_gen_ms,
-            "end_to_end_latency_ms": end_to_end_ms,
-        },
-        "qualitative_examples": sample_predictions,
+    metrics = {
+        "model_variant": label,
+        "sample_size": n_eval,
+        "overall_em": round((total_em / n_eval) * 100, 2),
+        "overall_f1": round((total_f1 / n_eval) * 100, 2),
+        "answerable_count": ans_count,
+        "answerable_em": round((ans_em / max(ans_count, 1)) * 100, 2),
+        "answerable_f1": round((ans_f1 / max(ans_count, 1)) * 100, 2),
+        "unanswerable_count": unans_count,
+        "unanswerable_em_abstention_acc": round((unans_em / max(unans_count, 1)) * 100, 2),
+        "hallucination_rate": round((hallucination_count / max(unans_count, 1)) * 100, 2),
+        "avg_generation_ms": avg_gen_ms,
+        "end_to_end_latency_ms": end_to_end_ms,
+    }
+    return metrics, sample_predictions
+
+
+def main():
+    data_path = os.path.join(settings.DATA_RAW_PATH, "validation.json")
+    with open(data_path, "r", encoding="utf-8") as f:
+        val_data = json.load(f)
+
+    unique_contexts = list(dict.fromkeys(item["context"] for item in val_data))
+    ctx_to_id = {ctx: idx for idx, ctx in enumerate(unique_contexts)}
+    gold_doc_ids = [ctx_to_id[item["context"]] for item in val_data]
+    questions = [item["question"] for item in val_data]
+    print(f"Tổng số đoạn văn duy nhất trong Knowledge Base: {len(unique_contexts)} đoạn.")
+
+    embedder = BGEEmbedder(settings.EMBEDDING_MODEL)
+    doc_embeddings = embedder.encode_documents(unique_contexts, batch_size=32)
+    query_embeddings = embedder.encode_queries(questions, batch_size=64)
+
+    retriever = HybridRetriever(unique_contexts, doc_embeddings)
+
+    t0 = time.time()
+    bm25_lists, dense_lists, hybrid_lists = [], [], []
+    for i, q in enumerate(questions):
+        bm25_lists.append([idx for idx, _ in retriever.search_bm25(q, top_k=10)])
+        dense_lists.append([idx for idx, _ in retriever.search_dense(query_embeddings[i], top_k=10)])
+        hybrid_lists.append([idx for idx, _ in retriever.search_hybrid(q, query_embeddings[i], top_k=10)])
+    retrieval_avg_ms = round(((time.time() - t0) / len(questions)) * 1000, 2)
+
+    reranker = BGEReranker(settings.RERANKER_MODEL)
+    t_rerank = time.time()
+    reranked_scored = reranker.rerank_batch(questions, hybrid_lists, unique_contexts, top_k=5, batch_size=64)
+    reranked_lists = [[idx for idx, _ in row] for row in reranked_scored]
+    rerank_avg_ms = round(((time.time() - t_rerank) / len(questions)) * 1000, 2)
+
+    retrieval_report = {
+        "bm25_sparse": compute_retrieval_metrics(bm25_lists, gold_doc_ids),
+        "bge_m3_dense": compute_retrieval_metrics(dense_lists, gold_doc_ids),
+        "hybrid_rrf": compute_retrieval_metrics(hybrid_lists, gold_doc_ids),
+        "hybrid_plus_reranker": compute_retrieval_metrics(reranked_lists, gold_doc_ids),
+        "avg_hybrid_retrieval_ms": retrieval_avg_ms,
+        "avg_rerank_ms": rerank_avg_ms,
     }
 
-    print(f"\n{'='*70}")
-    print("BÁO CÁO ĐÁNH GIÁ PIPELINE RAG (HYBRID RETRIEVAL + RERANK + QWEN2.5-7B)")
-    print(f"{'='*70}")
-    print("[1] Retrieval Ablation Study (Toàn bộ 3,814 câu Validation):")
+    del embedder, reranker
+    gc.collect()
+    torch.cuda.empty_cache()
+
+    sampled_pairs = stratified_sample_with_idx(val_data, EVAL_SAMPLE_SIZE, seed=RANDOM_SEED)
+
+    # 1. Đánh giá Base LLM (Zero-shot / Few-shot)
+    print(f"\n[A] Đang đánh giá Base LLM ({settings.LLM_MODEL})...")
+    base_gen = QwenRAGGenerator(settings.LLM_MODEL, lora_path=None)
+    base_metrics, base_examples = evaluate_generator(
+        base_gen, sampled_pairs, reranked_lists, unique_contexts, gold_doc_ids,
+        retrieval_avg_ms, rerank_avg_ms, label="Qwen2.5-3B-Base (4-bit)"
+    )
+    del base_gen
+    gc.collect()
+    torch.cuda.empty_cache()
+
+    # 2. Đánh giá Fine-tuned QLoRA LLM (nếu đã train)
+    lora_metrics, lora_examples = None, []
+    if os.path.exists(settings.LORA_OUTPUT_DIR):
+        print(f"\n[B] Đang đánh giá Fine-tuned QLoRA LLM ({settings.LORA_OUTPUT_DIR})...")
+        lora_gen = QwenRAGGenerator(settings.LLM_MODEL, lora_path=settings.LORA_OUTPUT_DIR)
+        lora_metrics, lora_examples = evaluate_generator(
+            lora_gen, sampled_pairs, reranked_lists, unique_contexts, gold_doc_ids,
+            retrieval_avg_ms, rerank_avg_ms, label="Qwen2.5-3B-QLoRA (Fine-tuned)"
+        )
+        del lora_gen
+        gc.collect()
+        torch.cuda.empty_cache()
+
+    final_report = {
+        "retrieval_full_validation_3814": retrieval_report,
+        "generation_base_llm": base_metrics,
+        "generation_lora_llm": lora_metrics,
+        "qualitative_examples": lora_examples if lora_examples else base_examples,
+    }
+
+    print(f"\n{'='*72}")
+    print("BÁO CÁO TỔNG HỢP RAG: RETRIEVAL ABLATION & CHỐNG ẢO GIÁC (BASE vs LORA)")
+    print(f"{'='*72}")
     for k, v in retrieval_report.items():
         if isinstance(v, dict):
-            print(f"    - {k:22s}: R@1={v['recall@1']}% | R@3={v['recall@3']}% | R@5={v['recall@5']}% | MRR={v['mrr@10']}%")
-    print(f"\n[2] End-to-End QA Performance ({n_eval} mẫu phân tầng chuẩn):")
-    g = final_report["generation_stratified_eval"]
-    print(f"    - Overall EM / F1            : {g['overall_em']}% / {g['overall_f1']}%")
-    print(f"    - Answerable EM / F1         : {g['answerable_em']}% / {g['answerable_f1']}%")
-    print(f"    - Unanswerable EM (Chống bịa): {g['unanswerable_em_abstention_acc']}% (Hallucination Rate: {g['hallucination_rate']}%)")
-    print(f"    - End-to-End Latency         : {g['end_to_end_latency_ms']} ms/câu")
+            print(f"  - {k:22s}: R@1={v['recall@1']}% | R@3={v['recall@3']}% | R@5={v['recall@5']}% | MRR={v['mrr@10']}%")
+
+    for m in [base_metrics, lora_metrics]:
+        if m:
+            print(f"\n>>> {m['model_variant']}:")
+            print(f"    Overall EM / F1            : {m['overall_em']}% / {m['overall_f1']}%")
+            print(f"    Answerable EM / F1         : {m['answerable_em']}% / {m['answerable_f1']}%")
+            print(f"    Unanswerable EM (Chống bịa): {m['unanswerable_em_abstention_acc']}% | Hallucination Rate: {m['hallucination_rate']}%")
+            print(f"    End-to-End Latency         : {m['end_to_end_latency_ms']} ms/câu")
 
     os.makedirs("results", exist_ok=True)
     out_path = "results/rag_eval_validation.json"
     with open(out_path, "w", encoding="utf-8") as f:
         json.dump(final_report, f, ensure_ascii=False, indent=2)
-    print(f"\nĐã lưu báo cáo RAG chi tiết tại: {out_path}")
+    print(f"\nĐã lưu báo cáo tại: {out_path}")
 
 
 if __name__ == "__main__":
