@@ -16,6 +16,8 @@ from src.rag.prompt import build_rag_messages
 
 def format_viquad_sft_samples(raw_data: list[dict], max_samples: int = 12000, seed: int = 42) -> list[dict]:
     rng = random.Random(seed)
+    all_contexts = list(dict.fromkeys(x["context"] for x in raw_data if x.get("context")))
+
     ans_items = [x for x in raw_data if len(x.get("answers", {}).get("text", [])) > 0]
     unans_items = [x for x in raw_data if len(x.get("answers", {}).get("text", [])) == 0]
 
@@ -30,7 +32,13 @@ def format_viquad_sft_samples(raw_data: list[dict], max_samples: int = 12000, se
         answers = item.get("answers", {}).get("text", [])
         target_text = answers[0].strip() if len(answers) > 0 and answers[0].strip() else "KHÔNG CÓ THÔNG TIN"
 
-        messages = build_rag_messages(item["question"], [item["context"]])
+        # Ghép thêm 2 đoạn nhiễu thành 3 đoạn để khớp 100% với top-3 retrieval lúc inference
+        gold_ctx = item["context"]
+        distractors = [c for c in rng.sample(all_contexts, min(5, len(all_contexts))) if c != gold_ctx][:2]
+        chunks = [gold_ctx] + distractors
+        rng.shuffle(chunks)
+
+        messages = build_rag_messages(item["question"], chunks)
         messages.append({"role": "assistant", "content": target_text})
         formatted.append({"messages": messages})
 
@@ -90,7 +98,7 @@ def train_lora():
     sft_config = SFTConfig(
         output_dir="./models/qwen-viquad-lora-checkpoints",
         dataset_text_field="text",
-        max_length=768,
+        max_length=1024,
         per_device_train_batch_size=4,
         gradient_accumulation_steps=4,
         num_train_epochs=1,

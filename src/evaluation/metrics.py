@@ -2,13 +2,16 @@ import re
 import string
 from collections import Counter
 
+EXTRA_PUNCT = "“”‘’–—…"
+ALL_PUNCT = set(string.punctuation + EXTRA_PUNCT)
+
 
 def normalize_answer(s: str) -> str:
     """Chuẩn hóa câu trả lời tiếng Việt: viết thường, bỏ dấu câu, gộp khoảng trắng."""
     if not s:
         return ""
     s = s.lower()
-    s = "".join(ch for ch in s if ch not in set(string.punctuation))
+    s = "".join(ch for ch in s if ch not in ALL_PUNCT)
     s = re.sub(r"\s+", " ", s).strip()
     return s
 

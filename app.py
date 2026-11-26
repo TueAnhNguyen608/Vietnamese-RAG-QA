@@ -51,7 +51,8 @@ with st.sidebar:
         "Chế độ hoạt động:",
         ["So sánh cả 2 (PhoBERT & RAG)", "Chỉ RAG (Kho tri thức toàn cục)", "Chỉ PhoBERT (Đoạn văn cố định)"],
     )
-    abstain_threshold = st.slider("Ngưỡng từ chối PhoBERT (Threshold)", -5.0, 5.0, 0.0, 0.25)
+    default_th = settings.get_phobert_threshold()
+    abstain_threshold = st.slider("Ngưỡng từ chối PhoBERT (Threshold)", -5.0, 5.0, default_th, 0.25)
 
     st.divider()
     st.header("📌 Câu hỏi mẫu nhanh")

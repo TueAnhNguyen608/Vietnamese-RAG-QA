@@ -102,7 +102,7 @@ def evaluate_generator(
                     "question": item["question"],
                     "gold_answers": gold_answers,
                     "rag_prediction": pred_answer,
-                    "retrieved_gold_in_top3": gold_doc_id in top3_doc_ids,
+                    "retrieved_gold_in_top3": None if is_impossible else (gold_doc_id in top3_doc_ids),
                     "em": scores["em"],
                     "f1": round(scores["f1"], 4),
                 }
@@ -174,26 +174,27 @@ def main():
     torch.cuda.empty_cache()
 
     sampled_pairs = stratified_sample_with_idx(val_data, EVAL_SAMPLE_SIZE, seed=RANDOM_SEED)
+    short_model_name = settings.LLM_MODEL.split("/")[-1]
 
-    # 1. Đánh giá Base LLM (Zero-shot / Few-shot)
-    print(f"\n[A] Đang đánh giá Base LLM ({settings.LLM_MODEL})...")
+    # 1. Đánh giá Zero-shot LLM
+    print(f"\n[A] Đang đánh giá Zero-shot LLM ({settings.LLM_MODEL})...")
     base_gen = QwenRAGGenerator(settings.LLM_MODEL, lora_path=None)
     base_metrics, base_examples = evaluate_generator(
         base_gen, sampled_pairs, reranked_lists, unique_contexts, gold_doc_ids,
-        retrieval_avg_ms, rerank_avg_ms, label="Qwen2.5-3B-Base (4-bit)"
+        retrieval_avg_ms, rerank_avg_ms, label=f"{short_model_name} (Zero-shot 4-bit)"
     )
     del base_gen
     gc.collect()
     torch.cuda.empty_cache()
 
-    # 2. Đánh giá Fine-tuned QLoRA LLM (nếu đã train)
+    # 2. Đánh giá Fine-tuned QLoRA LLM
     lora_metrics, lora_examples = None, []
     if os.path.exists(settings.LORA_OUTPUT_DIR):
         print(f"\n[B] Đang đánh giá Fine-tuned QLoRA LLM ({settings.LORA_OUTPUT_DIR})...")
         lora_gen = QwenRAGGenerator(settings.LLM_MODEL, lora_path=settings.LORA_OUTPUT_DIR)
         lora_metrics, lora_examples = evaluate_generator(
             lora_gen, sampled_pairs, reranked_lists, unique_contexts, gold_doc_ids,
-            retrieval_avg_ms, rerank_avg_ms, label="Qwen2.5-3B-QLoRA (Fine-tuned)"
+            retrieval_avg_ms, rerank_avg_ms, label=f"{short_model_name} + QLoRA (Fine-tuned)"
         )
         del lora_gen
         gc.collect()
@@ -207,7 +208,7 @@ def main():
     }
 
     print(f"\n{'='*72}")
-    print("BÁO CÁO TỔNG HỢP RAG: RETRIEVAL ABLATION & CHỐNG ẢO GIÁC (BASE vs LORA)")
+    print("BÁO CÁO TỔNG HỢP RAG: RETRIEVAL ABLATION & CHỐNG ẢO GIÁC (ZERO-SHOT vs QLORA)")
     print(f"{'='*72}")
     for k, v in retrieval_report.items():
         if isinstance(v, dict):
