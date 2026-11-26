@@ -6,10 +6,12 @@ from peft import LoraConfig, get_peft_model, prepare_model_for_kbit_training
 from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
 from trl import SFTConfig, SFTTrainer
 
+from src.configs.settings import settings
 
-MODEL_NAME = "Qwen/Qwen2.5-3B-Instruct"
-TRAIN_DATA_PATH = "./data/train.json"
-OUTPUT_DIR = "./models/qwen2.5-3b-viquad-lora"
+
+MODEL_NAME = settings.LLM_MODEL
+TRAIN_DATA_PATH = os.path.join(settings.DATA_RAW_PATH, "train.json")
+OUTPUT_DIR = settings.LORA_OUTPUT_DIR
 MAX_SAMPLES = 12000
 MAX_SEQ_LENGTH = 1024
 
