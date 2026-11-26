@@ -1,143 +1,152 @@
 import json
 import os
-import random
 import torch
 from datasets import Dataset
 from peft import LoraConfig, get_peft_model, prepare_model_for_kbit_training
-from transformers import (
-    AutoModelForCausalLM,
-    AutoTokenizer,
-    BitsAndBytesConfig,
-)
+from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
 from trl import SFTConfig, SFTTrainer
-from src.configs.settings import settings
-from src.rag.prompt import build_rag_messages
 
 
-def format_viquad_sft_samples(raw_data: list[dict], max_samples: int = 12000, seed: int = 42) -> list[dict]:
-    rng = random.Random(seed)
-    all_contexts = list(dict.fromkeys(x["context"] for x in raw_data if x.get("context")))
+MODEL_NAME = "Qwen/Qwen2.5-3B-Instruct"
+TRAIN_DATA_PATH = "./data/train.json"
+OUTPUT_DIR = "./models/qwen2.5-3b-viquad-lora"
+MAX_SAMPLES = 12000
+MAX_SEQ_LENGTH = 1024
 
-    ans_items = [x for x in raw_data if len(x.get("answers", {}).get("text", [])) > 0]
-    unans_items = [x for x in raw_data if len(x.get("answers", {}).get("text", [])) == 0]
 
-    n_unans = min(len(unans_items), int(max_samples * 0.35))
-    n_ans = min(len(ans_items), max_samples - n_unans)
+def format_viquad_sft(sample: dict) -> dict:
+    context = sample.get("context", "").strip()
+    question = sample.get("question", "").strip()
+    answers = sample.get("answers", {})
+    answer_texts = answers.get("text", []) if isinstance(answers, dict) else []
 
-    selected = rng.sample(ans_items, n_ans) + rng.sample(unans_items, n_unans)
-    rng.shuffle(selected)
+    if answer_texts and len(answer_texts[0].strip()) > 0:
+        target = answer_texts[0].strip()
+    else:
+        target = "Xin lỗi, thông tin không có trong ngữ cảnh được cung cấp."
 
-    formatted = []
-    for item in selected:
-        answers = item.get("answers", {}).get("text", [])
-        target_text = answers[0].strip() if len(answers) > 0 and answers[0].strip() else "KHÔNG CÓ THÔNG TIN"
+    messages = [
+        {
+            "role": "system",
+            "content": (
+                "Bạn là trợ lý hỏi đáp tiếng Việt chính xác. Chỉ trả lời dựa trên "
+                "ngữ cảnh được cung cấp. Nếu không có thông tin, hãy từ chối trả lời."
+            ),
+        },
+        {
+            "role": "user",
+            "content": f"Ngữ cảnh:\n{context}\n\nCâu hỏi: {question}",
+        },
+        {
+            "role": "assistant",
+            "content": target,
+        },
+    ]
+    return {"messages": messages}
 
-        # Ghép thêm 2 đoạn nhiễu thành 3 đoạn để khớp 100% với top-3 retrieval lúc inference
-        gold_ctx = item["context"]
-        distractors = [c for c in rng.sample(all_contexts, min(5, len(all_contexts))) if c != gold_ctx][:2]
-        chunks = [gold_ctx] + distractors
-        rng.shuffle(chunks)
 
-        messages = build_rag_messages(item["question"], chunks)
-        messages.append({"role": "assistant", "content": target_text})
-        formatted.append({"messages": messages})
+def load_sft_dataset(path: str, max_samples: int) -> Dataset:
+    with open(path, "r", encoding="utf-8") as f:
+        raw_data = json.load(f)
 
-    return formatted
+    if isinstance(raw_data, dict) and "data" in raw_data:
+        raw_data = raw_data["data"]
+
+    raw_data = raw_data[:max_samples]
+    formatted = [format_viquad_sft(item) for item in raw_data]
+    print(f"Tổng số mẫu SFT chuẩn bị huấn luyện QLoRA: {len(formatted)}")
+    return Dataset.from_list(formatted)
 
 
 def train_lora():
-    train_path = os.path.join(settings.DATA_RAW_PATH, "train.json")
-    with open(train_path, "r", encoding="utf-8") as f:
-        raw_train = json.load(f)
+    os.makedirs(OUTPUT_DIR, exist_ok=True)
+    dataset = load_sft_dataset(TRAIN_DATA_PATH, MAX_SAMPLES)
 
-    sft_records = format_viquad_sft_samples(raw_train, max_samples=12000, seed=42)
-    print(f"Tổng số mẫu SFT chuẩn bị huấn luyện QLoRA: {len(sft_records)}")
+    print(f"Đang nạp {MODEL_NAME} ở chế độ 4-bit NF4 (float16 chuẩn cho T4)...")
+    bnb_config = BitsAndBytesConfig(
+        load_in_4bit=True,
+        bnb_4bit_quant_type="nf4",
+        bnb_4bit_compute_dtype=torch.float16,  # Bắt buộc float16 trên T4
+        bnb_4bit_use_double_quant=True,
+    )
 
-    model_name = settings.LLM_MODEL
-    print(f"Đang nạp {model_name} ở chế độ 4-bit NF4 (float16 cho T4)...")
-
-    tokenizer = AutoTokenizer.from_pretrained(model_name)
+    tokenizer = AutoTokenizer.from_pretrained(MODEL_NAME, use_fast=True)
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token
     tokenizer.padding_side = "right"
 
-    bnb_config = BitsAndBytesConfig(
-        load_in_4bit=True,
-        bnb_4bit_quant_type="nf4",
-        bnb_4bit_compute_dtype=torch.float16,
-        bnb_4bit_use_double_quant=True,
-    )
-
     model = AutoModelForCausalLM.from_pretrained(
-        model_name,
+        MODEL_NAME,
         quantization_config=bnb_config,
-        torch_dtype=torch.float16,
+        dtype=torch.float16,  # Thay cho torch_dtype đã deprecated
         device_map="auto",
     )
     model.config.use_cache = False
-    model = prepare_model_for_kbit_training(model)
+
+    # Chuẩn bị model k-bit và ép trainable params sang fp32 để GradScaler hoạt động ổn định
+    model = prepare_model_for_kbit_training(model, use_gradient_checkpointing=True)
 
     lora_config = LoraConfig(
         r=16,
         lora_alpha=32,
-        target_modules=["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"],
         lora_dropout=0.05,
         bias="none",
         task_type="CAUSAL_LM",
+        target_modules=[
+            "q_proj",
+            "k_proj",
+            "v_proj",
+            "o_proj",
+            "gate_proj",
+            "up_proj",
+            "down_proj",
+        ],
     )
     model = get_peft_model(model, lora_config)
 
-    # Đảm bảo tuyệt đối không còn tensor BFloat16 nào gây lỗi GradScaler trên GPU T4
+    # Đảm bảo không còn tham số trainable nào bị kẹt ở bfloat16
     for param in model.parameters():
-        if param.requires_grad:
+        if param.requires_grad and param.dtype == torch.bfloat16:
             param.data = param.data.to(torch.float32)
-        elif param.dtype == torch.bfloat16:
-            param.data = param.data.to(torch.float16)
 
     model.print_trainable_parameters()
 
-    def apply_template(example):
-        text = tokenizer.apply_chat_template(example["messages"], tokenize=False, add_generation_prompt=False)
-        return {"text": text}
-
-    train_dataset = Dataset.from_list(sft_records).map(apply_template, remove_columns=["messages"])
-
-    report_target = "wandb" if os.environ.get("WANDB_API_KEY") else "none"
-
-    sft_config = SFTConfig(
-        output_dir="./models/qwen-viquad-lora-checkpoints",
-        dataset_text_field="text",
-        max_length=1024,
+    training_args = SFTConfig(
+        output_dir=OUTPUT_DIR,
+        num_train_epochs=1,
         per_device_train_batch_size=4,
         gradient_accumulation_steps=4,
-        num_train_epochs=1,
         learning_rate=2e-4,
         lr_scheduler_type="cosine",
-        warmup_steps=100,
-        fp16=True,
-        bf16=False,
-        logging_steps=50,
-        save_strategy="epoch",
-        save_total_limit=1,
+        warmup_ratio=0.05,
+        weight_decay=0.01,
+        max_grad_norm=1.0,
+        logging_steps=25,
+        save_strategy="steps",
+        save_steps=250,
+        save_total_limit=2,
+        fp16=True,   # Bật fp16 cho Tesla T4
+        bf16=False,  # Tắt tuyệt đối bf16 để tránh lỗi GradScaler
         optim="paged_adamw_8bit",
-        report_to=report_target,
-        run_name="qwen2.5-3b-viquad-qlora",
+        max_length=MAX_SEQ_LENGTH,
+        completion_only_loss=True,
+        report_to="none",
     )
 
     trainer = SFTTrainer(
         model=model,
-        train_dataset=train_dataset,
+        args=training_args,
+        train_dataset=dataset,
         processing_class=tokenizer,
-        args=sft_config,
     )
 
+    print(f"Số mẫu hợp lệ sau khi tokenize (không bị mask hết): {len(trainer.train_dataset)}")
     print("Bắt đầu huấn luyện QLoRA...")
     trainer.train()
 
-    os.makedirs(settings.LORA_OUTPUT_DIR, exist_ok=True)
-    trainer.model.save_pretrained(settings.LORA_OUTPUT_DIR)
-    tokenizer.save_pretrained(settings.LORA_OUTPUT_DIR)
-    print(f"Đã lưu LoRA Adapter hoàn chỉnh tại: {settings.LORA_OUTPUT_DIR}")
+    trainer.model.save_pretrained(OUTPUT_DIR)
+    tokenizer.save_pretrained(OUTPUT_DIR)
+    print(f"Đã lưu LoRA adapter thành công tại: {OUTPUT_DIR}")
 
 
 if __name__ == "__main__":
