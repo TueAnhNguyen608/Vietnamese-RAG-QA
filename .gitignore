@@ -12,3 +12,4 @@ data/processed/*
 .idea/
 .DS_Store
 models/
+results/

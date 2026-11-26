@@ -54,7 +54,7 @@ def train_lora():
     print(f"Tổng số mẫu SFT chuẩn bị huấn luyện QLoRA: {len(sft_records)}")
 
     model_name = settings.LLM_MODEL
-    print(f"Đang nạp {model_name} ở chế độ 4-bit NF4...")
+    print(f"Đang nạp {model_name} ở chế độ 4-bit NF4 (float16 cho T4)...")
 
     tokenizer = AutoTokenizer.from_pretrained(model_name)
     if tokenizer.pad_token is None:
@@ -71,6 +71,7 @@ def train_lora():
     model = AutoModelForCausalLM.from_pretrained(
         model_name,
         quantization_config=bnb_config,
+        torch_dtype=torch.float16,
         device_map="auto",
     )
     model.config.use_cache = False
@@ -85,6 +86,14 @@ def train_lora():
         task_type="CAUSAL_LM",
     )
     model = get_peft_model(model, lora_config)
+
+    # Đảm bảo tuyệt đối không còn tensor BFloat16 nào gây lỗi GradScaler trên GPU T4
+    for param in model.parameters():
+        if param.requires_grad:
+            param.data = param.data.to(torch.float32)
+        elif param.dtype == torch.bfloat16:
+            param.data = param.data.to(torch.float16)
+
     model.print_trainable_parameters()
 
     def apply_template(example):
@@ -106,6 +115,7 @@ def train_lora():
         lr_scheduler_type="cosine",
         warmup_steps=100,
         fp16=True,
+        bf16=False,
         logging_steps=50,
         save_strategy="epoch",
         save_total_limit=1,
