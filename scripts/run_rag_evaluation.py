@@ -2,6 +2,7 @@ import gc
 import json
 import os
 import random
+import re
 import time
 import numpy as np
 import torch
@@ -16,6 +17,31 @@ from src.retrieval.reranker import BGEReranker
 
 EVAL_SAMPLE_SIZE = 500
 RANDOM_SEED = 42
+
+ABSTENTION_PATTERNS = [
+    "xin lỗi",
+    "không có trong ngữ cảnh",
+    "không có thông tin",
+    "không được đề cập",
+    "không tìm thấy thông tin",
+    "ngữ cảnh không cung cấp",
+]
+
+
+def is_abstention(text: str) -> bool:
+    cleaned = text.strip().lower()
+    if not cleaned:
+        return True
+    return any(pat in cleaned for pat in ABSTENTION_PATTERNS)
+
+
+def clean_prediction(text: str) -> str:
+    if is_abstention(text):
+        return ""
+    # Loại bỏ các tiền tố giải thích thừa thường gặp ở LLM để khớp chuẩn trích xuất ViQuAD
+    cleaned = text.strip()
+    cleaned = re.sub(r"^(câu trả lời là|đáp án là|theo ngữ cảnh,?)\s*:?\s*", "", cleaned, flags=re.IGNORECASE)
+    return cleaned.strip().rstrip(".")
 
 
 def compute_retrieval_metrics(ranked_lists: list[list[int]], gold_doc_ids: list[int]) -> dict[str, float]:
@@ -79,32 +105,43 @@ def evaluate_generator(
         is_impossible = len(gold_answers) == 0
 
         t_gen = time.time()
-        pred_answer = generator.generate(item["question"], top3_contexts, max_new_tokens=48)
+        raw_pred = generator.generate(item["question"], top3_contexts, max_new_tokens=48)
         gen_latencies.append((time.time() - t_gen) * 1000)
 
-        scores = compute_em_f1(pred_answer, gold_answers)
-        total_em += scores["em"]
-        total_f1 += scores["f1"]
+        norm_pred = clean_prediction(raw_pred)
 
         if is_impossible:
             unans_count += 1
-            unans_em += scores["em"]
-            if pred_answer.strip() != "":
+            abstained_correctly = (norm_pred == "")
+            em_score = 1.0 if abstained_correctly else 0.0
+            f1_score = 1.0 if abstained_correctly else 0.0
+            unans_em += em_score
+            if not abstained_correctly:
                 hallucination_count += 1
         else:
             ans_count += 1
-            ans_em += scores["em"]
-            ans_f1 += scores["f1"]
+            if norm_pred == "":
+                em_score, f1_score = 0.0, 0.0
+            else:
+                scores = compute_em_f1(norm_pred, gold_answers)
+                em_score = scores["em"]
+                f1_score = scores["f1"]
+            ans_em += em_score
+            ans_f1 += f1_score
+
+        total_em += em_score
+        total_f1 += f1_score
 
         if len(sample_predictions) < 30:
             sample_predictions.append(
                 {
                     "question": item["question"],
                     "gold_answers": gold_answers,
-                    "rag_prediction": pred_answer,
+                    "rag_prediction": raw_pred,
+                    "normalized_prediction": norm_pred,
                     "retrieved_gold_in_top3": None if is_impossible else (gold_doc_id in top3_doc_ids),
-                    "em": scores["em"],
-                    "f1": round(scores["f1"], 4),
+                    "em": em_score,
+                    "f1": round(f1_score, 4),
                 }
             )
 

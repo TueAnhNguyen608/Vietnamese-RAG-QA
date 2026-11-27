@@ -25,6 +25,7 @@ class QwenRAGGenerator:
         base_model = AutoModelForCausalLM.from_pretrained(
             model_name,
             quantization_config=bnb_config,
+            torch_dtype=torch.float16,
             device_map="auto",
         )
 
@@ -42,17 +43,26 @@ class QwenRAGGenerator:
     def postprocess_answer(raw_text: str) -> str:
         text = raw_text.strip()
         upper = text.upper()
-        if (
-            "KHÔNG CÓ THÔNG TIN" in upper
-            or "KHÔNG ĐƯỢC ĐỀ CẬP" in upper
-            or "KHÔNG TÌM THẤY THÔNG TIN" in upper
-            or "NGỮ CẢNH KHÔNG CUNG CẤP" in upper
-        ):
+        abstention_keywords = (
+            "XIN LỖI",
+            "KHÔNG CÓ TRONG NGỮ CẢNH",
+            "KHÔNG CÓ THÔNG TIN",
+            "KHÔNG ĐƯỢC ĐỀ CẬP",
+            "KHÔNG TÌM THẤY THÔNG TIN",
+            "NGỮ CẢNH KHÔNG CUNG CẤP",
+        )
+        if any(kw in upper for kw in abstention_keywords):
             return ""
-        text = re.sub(r"^(Trả lời|Đáp án)\s*:\s*", "", text, flags=re.IGNORECASE).strip()
-        return text
 
-    def generate(self, question: str, contexts: list[str], max_new_tokens: int = 64) -> str:
+        text = re.sub(
+            r"^(Trả lời|Đáp án|Câu trả lời là|Đáp án là|Theo ngữ cảnh,?)\s*:?\s*",
+            "",
+            text,
+            flags=re.IGNORECASE,
+        ).strip()
+        return text.rstrip(".")
+
+    def generate(self, question: str, contexts: list[str], max_new_tokens: int = 48) -> str:
         messages = build_rag_messages(question, contexts)
         prompt_text = self.tokenizer.apply_chat_template(
             messages, tokenize=False, add_generation_prompt=True
