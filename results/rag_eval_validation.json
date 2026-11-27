@@ -1,0 +1,396 @@
+{
+  "retrieval_full_validation_3814": {
+    "bm25_sparse": {
+      "recall@1": 71.55,
+      "recall@3": 85.74,
+      "recall@5": 89.72,
+      "mrr@10": 79.39
+    },
+    "bge_m3_dense": {
+      "recall@1": 70.45,
+      "recall@3": 86.94,
+      "recall@5": 91.61,
+      "mrr@10": 79.36
+    },
+    "hybrid_rrf": {
+      "recall@1": 76.59,
+      "recall@3": 90.9,
+      "recall@5": 93.97,
+      "mrr@10": 84.21
+    },
+    "hybrid_plus_reranker": {
+      "recall@1": 87.89,
+      "recall@3": 95.6,
+      "recall@5": 96.67,
+      "mrr@10": 91.72
+    },
+    "avg_hybrid_retrieval_ms": 4.12,
+    "avg_rerank_ms": 116.12
+  },
+  "generation_base_llm": {
+    "model_variant": "Qwen2.5-3B-Instruct (Zero-shot 4-bit)",
+    "sample_size": 500,
+    "overall_em": 28.0,
+    "overall_f1": 50.19,
+    "answerable_count": 347,
+    "answerable_em": 28.24,
+    "answerable_f1": 60.22,
+    "unanswerable_count": 153,
+    "unanswerable_em_abstention_acc": 27.45,
+    "hallucination_rate": 72.55,
+    "avg_generation_ms": 2164.97,
+    "end_to_end_latency_ms": 2285.21
+  },
+  "generation_lora_llm": {
+    "model_variant": "Qwen2.5-3B-Instruct + QLoRA (Fine-tuned)",
+    "sample_size": 500,
+    "overall_em": 49.6,
+    "overall_f1": 62.88,
+    "answerable_count": 347,
+    "answerable_em": 40.92,
+    "answerable_f1": 60.05,
+    "unanswerable_count": 153,
+    "unanswerable_em_abstention_acc": 69.28,
+    "hallucination_rate": 30.72,
+    "avg_generation_ms": 3269.8,
+    "end_to_end_latency_ms": 3390.04
+  },
+  "qualitative_examples": [
+    {
+      "question": "Khi de Gaulle trở lại, Mitterrand đã làm gì?",
+      "gold_answers": [
+        "quyết định đối đầu với Charles de Gaulle",
+        "thay đổi sự đối lập của mình"
+      ],
+      "rag_prediction": "",
+      "normalized_prediction": "",
+      "retrieved_gold_in_top3": true,
+      "em": 0.0,
+      "f1": 0.0
+    },
+    {
+      "question": "Sự khác biệt về tỷ lệ các chất hòa tan giữa nước biển và nước ngọt là do đâu?",
+      "gold_answers": [
+        "o thời gian cư trú khác nhau của các chất hòa tan trong nước biển"
+      ],
+      "rag_prediction": "do thời gian cư trú khác nhau của các chất hòa tan trong nước biển",
+      "normalized_prediction": "do thời gian cư trú khác nhau của các chất hòa tan trong nước biển",
+      "retrieved_gold_in_top3": true,
+      "em": 0.0,
+      "f1": 0.9333
+    },
+    {
+      "question": "Vào năm nào thì những người châu Âu đầu tiên đã đến thăm quần đảo Loyauté?",
+      "gold_answers": [
+        "năm 1796"
+      ],
+      "rag_prediction": "năm 1796",
+      "normalized_prediction": "năm 1796",
+      "retrieved_gold_in_top3": true,
+      "em": 1.0,
+      "f1": 1.0
+    },
+    {
+      "question": "Philharmonie de Paris bắt đầu đi vào hoạt động vào thời gian nào?",
+      "gold_answers": [
+        "tháng 1 năm 2015"
+      ],
+      "rag_prediction": "vào tháng 1 năm 2015",
+      "normalized_prediction": "vào tháng 1 năm 2015",
+      "retrieved_gold_in_top3": true,
+      "em": 0.0,
+      "f1": 0.8889
+    },
+    {
+      "question": "Trước khi TCU tham gia Big 12 thì họ đã tham gia giải đấu nào?",
+      "gold_answers": [
+        "Mountain West Conference"
+      ],
+      "rag_prediction": "Mountain West Conference",
+      "normalized_prediction": "Mountain West Conference",
+      "retrieved_gold_in_top3": true,
+      "em": 1.0,
+      "f1": 1.0
+    },
+    {
+      "question": "Nội dung của đạo luật Wagner qui định điều gì?",
+      "gold_answers": [
+        "quyền liên bang của công nhân được quyền thành lập công đoàn, quyền thương thuyết tập thể và quyền tham gia đình công",
+        "thiết lập quyền liên bang của công nhân được quyền thành lập công đoàn, quyền thương thuyết tập thể và quyền tham gia đình công"
+      ],
+      "rag_prediction": "quyền liên bang của công nhân được quyền thành lập công đoàn, quyền thương thuyết tập thể và quyền tham gia đình công",
+      "normalized_prediction": "quyền liên bang của công nhân được quyền thành lập công đoàn, quyền thương thuyết tập thể và quyền tham gia đình công",
+      "retrieved_gold_in_top3": true,
+      "em": 1.0,
+      "f1": 1.0
+    },
+    {
+      "question": "Thành phố nào đứng nhất về vẻ đẹp theo khảo sát của Global Market Insite?",
+      "gold_answers": [
+        "Paris"
+      ],
+      "rag_prediction": "Paris",
+      "normalized_prediction": "Paris",
+      "retrieved_gold_in_top3": true,
+      "em": 1.0,
+      "f1": 1.0
+    },
+    {
+      "question": "Đâu được xem là nguyên nhân khởi nguồn cho sự hình thành lưu vực sông Seine?",
+      "gold_answers": [
+        "sự tạo thành của dãy Alps"
+      ],
+      "rag_prediction": "Cuối thế Oligocen, bồn Paris trở thành lục địa",
+      "normalized_prediction": "Cuối thế Oligocen, bồn Paris trở thành lục địa",
+      "retrieved_gold_in_top3": true,
+      "em": 0.0,
+      "f1": 0.1333
+    },
+    {
+      "question": "Javier Solana đã bác bỏ điều gì?",
+      "gold_answers": [
+        "bác bỏ khả năng thay thế binh lính gìn giữ hòa bình Nga bằng lực lượng của Liên minh châu Âu",
+        "khả năng thay thế binh lính gìn giữ hòa bình Nga bằng lực lượng của Liên minh châu Âu"
+      ],
+      "rag_prediction": "các hành động của Nga trong cuộc tranh cãi gián điệp Gruzia đã gây phương hại tới lòng tin cũng như tính trung lập của lực lượng gìn giữ hòa bình Nga ở các nước láng",
+      "normalized_prediction": "các hành động của Nga trong cuộc tranh cãi gián điệp Gruzia đã gây phương hại tới lòng tin cũng như tính trung lập của lực lượng gìn giữ hòa bình Nga ở các nước láng",
+      "retrieved_gold_in_top3": true,
+      "em": 0.0,
+      "f1": 0.2909
+    },
+    {
+      "question": "Mitterrand hưởng lợi từ đâu?",
+      "gold_answers": [
+        "cuộc xung đột trong cánh hữu đa số"
+      ],
+      "rag_prediction": "cuộc xung đột trong cánh hữu đa số",
+      "normalized_prediction": "cuộc xung đột trong cánh hữu đa số",
+      "retrieved_gold_in_top3": true,
+      "em": 1.0,
+      "f1": 1.0
+    },
+    {
+      "question": "Kể tên các tổ chức quốc tế mà Canada tham gia?",
+      "gold_answers": [
+        "G8, G20",
+        "G8, G20, Hiệp định Thương mại Tự do Bắc Mỹ, Diễn đàn Hợp tác Kinh tế châu Á - Thái Bình Dương"
+      ],
+      "rag_prediction": "G8, G20, Hiệp định Thương mại Tự do Bắc Mỹ, Diễn đàn Hợp tác Kinh tế châu Á - Thái Bình Dương",
+      "normalized_prediction": "G8, G20, Hiệp định Thương mại Tự do Bắc Mỹ, Diễn đàn Hợp tác Kinh tế châu Á - Thái Bình Dương",
+      "retrieved_gold_in_top3": true,
+      "em": 1.0,
+      "f1": 1.0
+    },
+    {
+      "question": "Chính phủ Roosevelt đã có một cái nhìn gì khác sau khi biết được ý đồ của Đức Quốc Xã?",
+      "gold_answers": [
+        "chế độ Đức Quốc xã: một chế độ khó ưa, tuy nhiên trên cơ bản không phải là vấn đề đáng lo đối với Mỹ",
+        "một chế độ khó ưa, tuy nhiên trên cơ bản không phải là vấn đề đáng lo đối với Mỹ"
+      ],
+      "rag_prediction": "không phải là vấn đề đáng lo đối với Mỹ",
+      "normalized_prediction": "không phải là vấn đề đáng lo đối với Mỹ",
+      "retrieved_gold_in_top3": true,
+      "em": 0.0,
+      "f1": 0.6667
+    },
+    {
+      "question": "Georges Dayan là ai?",
+      "gold_answers": [
+        "một người Do Thái theo chủ nghĩa xã hội",
+        "một người Do Thái theo chủ nghĩa xã hội, và cũng là người được ông cứu giú khỏi những hành động quá khích của phong trào bảo hoàng quốc gia chống Do Thái Action française"
+      ],
+      "rag_prediction": "người Do Thái theo chủ nghĩa xã hội, và cũng là người được ông cứu giú khỏi những hành động quá khích của phong trào bảo hoàng quốc gia chống Do Thái Action française",
+      "normalized_prediction": "người Do Thái theo chủ nghĩa xã hội, và cũng là người được ông cứu giú khỏi những hành động quá khích của phong trào bảo hoàng quốc gia chống Do Thái Action française",
+      "retrieved_gold_in_top3": true,
+      "em": 0.0,
+      "f1": 0.9855
+    },
+    {
+      "question": "Người Gruzia chấp nhận ngưng bắn khi nào?",
+      "gold_answers": [
+        "Năm 1992",
+        "bị buộc phải chấp nhận ngừng bắn"
+      ],
+      "rag_prediction": "Năm 1992",
+      "normalized_prediction": "Năm 1992",
+      "retrieved_gold_in_top3": true,
+      "em": 1.0,
+      "f1": 1.0
+    },
+    {
+      "question": "Vị thế của phim Hollywood như thế nào tại châu Âu?",
+      "gold_answers": [
+        "chiếm một thị phần lớn tại các rạp",
+        "chiếm một thị phần lớn tại các rạp của Paris"
+      ],
+      "rag_prediction": "phim Hollywood chiếm một thị phần lớn tại các rạp của Paris",
+      "normalized_prediction": "phim Hollywood chiếm một thị phần lớn tại các rạp của Paris",
+      "retrieved_gold_in_top3": true,
+      "em": 0.0,
+      "f1": 0.9091
+    },
+    {
+      "question": "Người Tiên Ti quay trở lại giành quyền thống trị Mông Cổ vào năm nào?",
+      "gold_answers": [
+        "907"
+      ],
+      "rag_prediction": "",
+      "normalized_prediction": "",
+      "retrieved_gold_in_top3": true,
+      "em": 0.0,
+      "f1": 0.0
+    },
+    {
+      "question": "Vì sao chính phủ Iraq lo sợ về số tiền nợ trong thời Chiến tranh Iran-Iraq?",
+      "gold_answers": [
+        "vì Iraq nợ Ả Rập Xê Út tới khoảng 26 tỷ đô la Mỹ"
+      ],
+      "rag_prediction": "Mối lo về những khoản nợ nảy sinh từ thời Chiến tranh Iran - Iraq là rất lớn vì Iraq nợ Ả Rập Xê Út tới khoảng 26 tỷ đô la Mỹ",
+      "normalized_prediction": "Mối lo về những khoản nợ nảy sinh từ thời Chiến tranh Iran - Iraq là rất lớn vì Iraq nợ Ả Rập Xê Út tới khoảng 26 tỷ đô la Mỹ",
+      "retrieved_gold_in_top3": true,
+      "em": 0.0,
+      "f1": 0.6222
+    },
+    {
+      "question": "Những chiến binh Viking đã tấn công Paris lần đầu vào lúc nào?",
+      "gold_answers": [
+        "Năm 845"
+      ],
+      "rag_prediction": "năm 845",
+      "normalized_prediction": "năm 845",
+      "retrieved_gold_in_top3": true,
+      "em": 1.0,
+      "f1": 1.0
+    },
+    {
+      "question": "Ở Montreal có đặc sản gì nổi tiếng khắp thế giới?",
+      "gold_answers": [
+        "dâu tây Quebec"
+      ],
+      "rag_prediction": "dâu tây",
+      "normalized_prediction": "dâu tây",
+      "retrieved_gold_in_top3": true,
+      "em": 0.0,
+      "f1": 0.8
+    },
+    {
+      "question": "Những kiến chúa con được nuôi dưỡng bằng cái gì?",
+      "gold_answers": [],
+      "rag_prediction": "",
+      "normalized_prediction": "",
+      "retrieved_gold_in_top3": null,
+      "em": 1.0,
+      "f1": 1.0
+    },
+    {
+      "question": "Mục đích thực sự của những khắt khe trong việc kiểm tra phóng viên trên mặt trận là gì?",
+      "gold_answers": [
+        "ngăn chặn tiết lộ các thông tin gây rắc rối về chính trị"
+      ],
+      "rag_prediction": "để ngăn chặn tiết lộ các thông tin gây rắc rối về chính trị",
+      "normalized_prediction": "để ngăn chặn tiết lộ các thông tin gây rắc rối về chính trị",
+      "retrieved_gold_in_top3": true,
+      "em": 0.0,
+      "f1": 0.963
+    },
+    {
+      "question": "Loại thuế nào đã từng bị xóa bỏ dưới thời chính phủ?",
+      "gold_answers": [],
+      "rag_prediction": "",
+      "normalized_prediction": "",
+      "retrieved_gold_in_top3": null,
+      "em": 1.0,
+      "f1": 1.0
+    },
+    {
+      "question": "Khi nuôi bồ câu bệnh cần làm chuồng như thế nào?",
+      "gold_answers": [],
+      "rag_prediction": "",
+      "normalized_prediction": "",
+      "retrieved_gold_in_top3": null,
+      "em": 1.0,
+      "f1": 1.0
+    },
+    {
+      "question": "Điều tra năm 2009 cho biết tại Nouvelle-Calédonie có bao nhiêu người gốc Âu được sinh tại đây?",
+      "gold_answers": [
+        "32.354 người",
+        "71.721 người"
+      ],
+      "rag_prediction": "32.354 người sinh tại quần đảo, 33.551 người sinh tại các nơi khác của Pháp, và 5.816 người sinh tại nước ngoài",
+      "normalized_prediction": "32.354 người sinh tại quần đảo, 33.551 người sinh tại các nơi khác của Pháp, và 5.816 người sinh tại nước ngoài",
+      "retrieved_gold_in_top3": true,
+      "em": 0.0,
+      "f1": 0.1667
+    },
+    {
+      "question": "Cơ quan lãnh đạo của Paris có biện pháp gì làm giảm tai nạn giao thông?",
+      "gold_answers": [],
+      "rag_prediction": "",
+      "normalized_prediction": "",
+      "retrieved_gold_in_top3": null,
+      "em": 1.0,
+      "f1": 1.0
+    },
+    {
+      "question": "Những chiến trận bị nhiễm urani nghèo đã được Tổ chức sức khoẻ thế giới tiếp cận bằng cách nào?",
+      "gold_answers": [
+        "nhờ một phái đoàn năm 2001 tới Kosovo"
+      ],
+      "rag_prediction": "",
+      "normalized_prediction": "",
+      "retrieved_gold_in_top3": true,
+      "em": 0.0,
+      "f1": 0.0
+    },
+    {
+      "question": "Tổng sản lượng quốc gia Hoa Kỳ đã có những thay đổi như thế nào trong các năm từ 1932-1940?",
+      "gold_answers": [
+        "Tổng sản lượng quốc gia năm 1936 là 34% cao hơn so với năm 1932 và 58% cao hơn trong năm 1940",
+        "Tổng sản lượng quốc gia năm 1936 là 34% cao hơn so với năm 1932 và 58% cao hơn trong năm 1940, trong đêm trước chiến tranh"
+      ],
+      "rag_prediction": "Tổng sản lượng quốc gia năm 1936 là 34% cao hơn so với năm 1932 và 58% cao hơn trong năm 1940",
+      "normalized_prediction": "Tổng sản lượng quốc gia năm 1936 là 34% cao hơn so với năm 1932 và 58% cao hơn trong năm 1940",
+      "retrieved_gold_in_top3": true,
+      "em": 1.0,
+      "f1": 1.0
+    },
+    {
+      "question": "Ai là người đã chọn Paris làm thủ đô cho nước Pháp?",
+      "gold_answers": [
+        "Clovis I",
+        "vua Clovi"
+      ],
+      "rag_prediction": "Clovis I",
+      "normalized_prediction": "Clovis I",
+      "retrieved_gold_in_top3": true,
+      "em": 1.0,
+      "f1": 1.0
+    },
+    {
+      "question": "Trong thời gian chiến tranh, Roosevelt đã có những đề nghị như thế nào đối với các loại thuế thu nhập?",
+      "gold_answers": [
+        "tăng tỉ lệ thuế thu nhập thậm chí cao hơn đối với cá nhân (lên đến một tỉ lệ thuế cận biên là 91%) và đại công ty",
+        "ép tăng tỉ lệ thuế thu nhập thậm chí cao hơn đối với cá nhân (lên đến một tỉ lệ thuế cận biên là 91%) và đại công ty",
+        "ông thúc ép tăng tỉ lệ thuế thu nhập thậm chí cao hơn đối với cá nhân (lên đến một tỉ lệ thuế cận biên là 91%) và đại công ty, giới hạn mức lương cao đối với các viên chức lãnh đạo các công ty"
+      ],
+      "rag_prediction": "đưa ra thêm nhiều loại thuế hay tăng thuế trong đó có thuế thu nhập cũng như thuế gián thu",
+      "normalized_prediction": "đưa ra thêm nhiều loại thuế hay tăng thuế trong đó có thuế thu nhập cũng như thuế gián thu",
+      "retrieved_gold_in_top3": true,
+      "em": 0.0,
+      "f1": 0.2083
+    },
+    {
+      "question": "Gandhi phê bình Bose vì việc gì?",
+      "gold_answers": [
+        "không thừa nhận nguyên tắc bất bạo lực cũng như dân quyền",
+        "việc ông thăng tiến, nhậm chức chủ tịch vào năm 1938"
+      ],
+      "rag_prediction": "những người thân cận lên nắm những chức quan trọng",
+      "normalized_prediction": "những người thân cận lên nắm những chức quan trọng",
+      "retrieved_gold_in_top3": true,
+      "em": 0.0,
+      "f1": 0.0952
+    }
+  ]
+}

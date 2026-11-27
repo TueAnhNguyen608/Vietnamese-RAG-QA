@@ -10,5 +10,6 @@ data/processed/*
 .vscode/
 .idea/
 .DS_Store
+
 models/
-results/
+*.zip
