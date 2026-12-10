@@ -1,170 +1,182 @@
-# 🇻🇳 Vietnamese RAG & Extractive Question Answering (UIT-ViQuAD 2.0)
+# 🇻🇳 Vietnamese Hybrid RAG & Extractive Question Answering (UIT-ViQuAD 2.0)
 
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-blue.svg)](https://www.python.org/)
 [![PyTorch](https://img.shields.io/badge/PyTorch-2.1%2B-ee4c2c.svg)](https://pytorch.org/)
 [![Transformers](https://img.shields.io/badge/🤗%20Transformers-4.45%2B-yellow.svg)](https://huggingface.co/docs/transformers)
+[![PEFT](https://img.shields.io/badge/PEFT-QLoRA-green.svg)](https://huggingface.co/docs/peft)
 [![Gradio](https://img.shields.io/badge/Demo-Gradio-orange.svg)](https://www.gradio.app/)
 
-Hệ thống **Hỏi đáp Tiếng Việt trên miền kiến thức mở (Open-Domain Question Answering)** được xây dựng và đánh giá trên bộ dữ liệu **UIT-ViQuAD 2.0** (bao gồm cả câu hỏi có đáp án và câu hỏi không thể trả lời — *Unanswerable Questions*).
+An end-to-end **Vietnamese Open-Domain Question Answering** framework built and benchmarked on **UIT-ViQuAD 2.0** (covering both answerable and unanswerable adversarial questions).
 
-Dự án thực hiện đối chiếu toàn diện hai hướng tiếp cận:
-1. **Retrieval-Augmented Generation (RAG):** Kết hợp truy hồi lai (**BM25** + **BGE-M3** qua **Reciprocal Rank Fusion**), tái xếp hạng ngữ nghĩa (**BGE-Reranker-v2-m3**) và sinh câu trả lời bằng **Qwen2.5-3B-Instruct** tinh chỉnh **4-bit QLoRA** nhằm tối ưu khả năng bám sát ngữ cảnh và chống ảo giác (*hallucination*).
-2. **Extractive Question Answering:** Tinh chỉnh mô hình **PhoBERT-base** để trích xuất trực tiếp đoạn văn bản chứa câu trả lời (`start_logits` / `end_logits`).
+This repository implements and systematically compares two architectures:
+1. **Hybrid Retrieval-Augmented Generation (RAG):** Combines lexical (**BM25** with Vietnamese word segmentation) and dense semantic retrieval (**BGE-M3** via **Reciprocal Rank Fusion**), cross-encoder reranking (**BGE-Reranker-v2-m3**), and a **4-bit QLoRA** fine-tuned **Qwen2.5-3B-Instruct** generator trained on a balanced answerable/unanswerable dataset to mitigate hallucination.
+2. **Extractive Question Answering (Baseline):** Fine-tunes **PhoBERT-base** with sliding-window chunking and null-score thresholding for direct span extraction (`start_logits` / `end_logits`).
 
 ---
 
-## 📐 Kiến trúc Hệ thống
+## 📐 System Architecture
 
 ```text
-[Câu hỏi người dùng]
-       │
-       ├──► BM25 Sparse Retrieval (pyvi) ────┐
-       │                                     ├──► Reciprocal Rank Fusion (Top-15)
-       └──► BGE-M3 Dense Retrieval (FAISS) ──┘                 │
-                                                               ▼
-                                              BGE-Reranker-v2-m3 (Top-3 Contexts)
-                                                               │
-                        ┌──────────────────────────────────────┴──────────────────────────────────────┐
-                        ▼                                                                             ▼
-     [Nhánh 1: Generative RAG]                                                      [Nhánh 2: Extractive QA]
-     System Prompt chống ảo giác                                                   PhoBERT-base (Fine-tuned)
-     + Qwen2.5-3B-Instruct (4-bit QLoRA)                                            Trích xuất Span trực tiếp
-                        │                                                                             │
-                        ▼                                                                             ▼
-     Câu trả lời tổng hợp / Từ chối trả lời                                         Cụm từ trích xuất từ Top-1
+[Vietnamese User Query]
+          │
+          ├──► BM25 Sparse Retrieval (pyvi) ────┐
+          │                                     ├──► Reciprocal Rank Fusion (Top-15)
+          └──► BGE-M3 Dense Retrieval (FAISS) ──┘                 │
+                                                                  ▼
+                                                 BGE-Reranker-v2-m3 (Top-3 Contexts)
+                                                                  │
+                        ┌─────────────────────────────────────────┴─────────────────────────────────────────┐
+                        ▼                                                                                   ▼
+     [Branch 1: Generative RAG]                                                          [Branch 2: Extractive QA]
+     Anti-Hallucination System Prompt                                                    PhoBERT-base (Fine-tuned)
+     + Qwen2.5-3B-Instruct (4-bit QLoRA)                                                 Direct Span Extraction
+                        │                                                                                   │
+                        ▼                                                                                   ▼
+     Grounded Answer / Standardized Abstention                                           Extracted Text Span (Top-1)
 ```
 
 ---
 
-## 📂 Cấu trúc Mã nguồn
+## 📂 Repository Structure
 
 ```text
 Vietnamese-RAG-QA/
-├── app.py                          # Giao diện Web Demo đối chiếu trực tiếp (Gradio)
-├── download_data.py                # Script tải và tiền xử lý bộ dữ liệu UIT-ViQuAD 2.0
-├── pyproject.toml                  # Cấu hình dự án & thông tin gói
-├── requirements.txt                # Danh sách thư viện phụ thuộc
+├── app.py                           # Side-by-side interactive web demo (Gradio)
+├── download_data.py                 # UIT-ViQuAD 2.0 dataset downloader and preprocessor
+├── pyproject.toml                   # Project metadata and build configuration
+├── requirements.txt                 # Python dependencies
 ├── data/
-│   ├── raw/                        # Dữ liệu gốc (train.json, validation.json, test.json)
-│   ├── processed/                  # Dữ liệu đã chuẩn hóa
-│   └── indexed/                    # Chỉ mục FAISS (viquad.faiss), embeddings & documents.json
+│   ├── raw/                         # Raw dataset splits (train.json, validation.json, test.json)
+│   ├── processed/                   # Normalized text and deduplicated corpus
+│   └── indexed/                     # FAISS vector index, embeddings, and document store
 ├── models/
-│   ├── phobert-viquad-final/       # Trọng số PhoBERT-base sau khi fine-tune
-│   └── qwen-viquad-lora/           # Trọng số LoRA Adapter của Qwen2.5-3B-Instruct
+│   ├── phobert-viquad-final/        # Fine-tuned PhoBERT-base checkpoints (generated after training)
+│   └── qwen-viquad-lora/            # Fine-tuned Qwen2.5-3B QLoRA adapters (generated after training)
 ├── results/
-│   ├── phobert_eval_validation.json# Kết quả đánh giá chi tiết của PhoBERT-base
-│   └── rag_eval_validation.json    # Kết quả đánh giá Truy hồi, QLoRA & 30 mẫu phân tích lỗi
+│   ├── phobert_eval_validation.json # Detailed evaluation metrics for PhoBERT-base
+│   └── rag_eval_validation.json     # Retrieval, QLoRA QA, hallucination, and error analysis logs
 ├── scripts/
-│   ├── run_indexing.py             # Xây dựng Knowledge Base & Vector Index (BGE-M3 + FAISS)
-│   ├── train_phobert.py            # Huấn luyện mô hình PhoBERT-base Extractive QA
-│   ├── train_llm_lora.py           # Tinh chỉnh Qwen2.5-3B-Instruct với 4-bit QLoRA
-│   ├── run_evaluation.py           # Đánh giá PhoBERT trên tập Validation
-│   ├── run_rag_evaluation.py       # Đánh giá toàn diện Pipeline RAG & tỷ lệ ảo giác
-│   └── predict_test.py             # Sinh dự đoán trên tập Test
+│   ├── run_indexing.py              # Build knowledge base (1,665 passages) and FAISS index
+│   ├── train_phobert.py             # Train PhoBERT-base Extractive QA model
+│   ├── train_llm_lora.py            # Fine-tune Qwen2.5-3B-Instruct with 4-bit QLoRA
+│   ├── run_evaluation.py            # Evaluate PhoBERT-base and tune abstention threshold
+│   ├── run_rag_evaluation.py        # Benchmark Hybrid Retrieval, Reranker, and RAG pipeline
+│   └── predict_test.py              # Run inference on the test split
 ├── src/
-│   ├── api/                        # FastAPI endpoints
-│   ├── configs/                    # Cấu hình tham số hệ thống
-│   ├── embedding/                  # Module mã hóa văn bản BGE-M3
-│   ├── evaluation/                 # Tính toán EM, F1, Recall@K, MRR & Hallucination Rate
-│   ├── ingestion/                  # Nạp dữ liệu & chia đoạn (chunking)
-│   ├── rag/                        # Prompt template chống ảo giác & bộ sinh câu trả lời
-│   ├── retrieval/                  # Hybrid Retriever (BM25 + Dense + RRF) & Cross-Encoder Reranker
-│   ├── utils/                      # Logging & tiện ích
-│   └── vectorstore/                # Quản lý FAISS Vector Store
-└── tests/                          # Unit tests cho metrics và retrieval
+│   ├── api/                         # FastAPI inference endpoints
+│   ├── configs/                     # System and hyperparameter configurations
+│   ├── embedding/                   # BGE-M3 dense encoder wrapper
+│   ├── evaluation/                  # EM, F1, Recall@K, MRR@10, and Hallucination Rate metrics
+│   ├── ingestion/                   # Document normalization and deduplication pipeline
+│   ├── rag/                         # System prompts and deterministic LLM answer generator
+│   ├── retrieval/                   # HybridRetriever (BM25 + FAISS + RRF) and Cross-Encoder Reranker
+│   ├── utils/                       # Logging and helper utilities
+│   └── vectorstore/                 # FAISS IndexFlatIP management
+└── tests/                           # Unit tests for retrieval and evaluation metrics
 ```
 
 ---
 
-## ⚙️ Cài đặt Môi trường
+## ⚙️ Environment Setup
 
-Yêu cầu **Python 3.10+** và GPU hỗ trợ CUDA (khuyến nghị tối thiểu **15GB VRAM** như NVIDIA T4 để chạy suy luận 4-bit).
+Requires **Python 3.10+** and a CUDA-enabled GPU (minimum **15 GB VRAM**, such as NVIDIA Tesla T4, is recommended for 4-bit QLoRA training and inference).
 
 ```bash
-# 1. Clone repository
+# 1. Clone the repository
 git clone [https://github.com/TueAnhNguyen608/Vietnamese-RAG-QA.git](https://github.com/TueAnhNguyen608/Vietnamese-RAG-QA.git)
 cd Vietnamese-RAG-QA
 
-# 2. Tạo môi trường ảo và cài đặt thư viện
+# 2. Create a virtual environment and install dependencies
 python -m venv .venv
-source .venv/bin/activate        # Trên Windows: .venv\Scripts\activate
+source .venv/bin/activate        # On Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 ```
 
 ---
 
-## 📦 Tải Dữ liệu & Trọng số Mô hình (Pretrained Checkpoints)
+## 🚀 End-to-End Reproduction Guide
 
-Do giới hạn dung lượng của GitHub, các tệp chỉ mục vector lớn và trọng số mô hình đã huấn luyện được lưu trữ ngoài:
+All datasets, FAISS vector indices, and model checkpoints are generated automatically via the scripts below (large binary weights are excluded from Git tracking).
 
-* **Trọng số mô hình & Chỉ mục dữ liệu (`vietnamese_rag_qa_outputs.zip`):** `[Cập nhật đường link Google Drive / Kaggle Dataset của nhóm tại đây]`
-* Sau khi tải về, giải nén vào thư mục gốc của dự án sao cho khớp với cấu trúc `data/indexed/` và `models/` ở trên.
-
----
-
-## 🚀 Hướng dẫn Chạy & Tái tạo Kết quả Thực nghiệm
-
-### Bước 1: Tải dữ liệu & Xây dựng Chỉ mục Tìm kiếm
+### Step 1: Download Dataset & Build Vector Index
 ```bash
 python download_data.py
 python scripts/run_indexing.py
 ```
 
-### Bước 2: Huấn luyện Mô hình (Tùy chọn nếu đã tải trọng số)
+### Step 2: Train Models
 ```bash
-# Huấn luyện PhoBERT-base Extractive QA
+# Train Extractive QA Baseline (PhoBERT-base)
 python scripts/train_phobert.py
 
-# Tinh chỉnh Qwen2.5-3B-Instruct bằng 4-bit QLoRA
+# Fine-tune Generative RAG Model (Qwen2.5-3B-Instruct + 4-bit QLoRA)
 python scripts/train_llm_lora.py
 ```
 
-### Bước 3: Chạy Đánh giá Thực nghiệm
+### Step 3: Run Evaluation & Benchmarks
 ```bash
-# Đánh giá PhoBERT trên 3.814 mẫu Validation
+# Evaluate PhoBERT-base Extractive QA
 python scripts/run_evaluation.py
 
-# Đánh giá tầng Truy hồi (3.814 mẫu) & Sinh câu trả lời RAG (500 mẫu)
+# Evaluate Hybrid Retrieval (3,814 queries) & Generative RAG (500 stratified queries)
 python scripts/run_rag_evaluation.py
 ```
-Kết quả chi tiết được lưu tự động tại `results/phobert_eval_validation.json` và `results/rag_eval_validation.json`.
+Evaluation metrics and qualitative error cases are saved to `results/phobert_eval_validation.json` and `results/rag_eval_validation.json`.
 
-### Bước 4: Khởi chạy Giao diện Web Demo (Gradio)
+### Step 4: Launch Interactive Gradio Demo
 ```bash
 python app.py
 ```
-Mở trình duyệt tại địa chỉ cục bộ `http://127.0.0.1:7860` (hoặc đường dẫn công khai `*.gradio.live` hiển thị trên terminal).
+Open `http://127.0.0.1:7860` in your browser to compare **Qwen2.5-3B + QLoRA (RAG)** and **PhoBERT-base (Extractive QA)** side by side.
 
 ---
 
-## 📊 Kết quả Thực nghiệm trên UIT-ViQuAD 2.0 (Validation)
+## 📊 Experimental Results (UIT-ViQuAD 2.0 Validation)
 
-### 1. Hiệu năng Tầng Truy hồi (3.814 mẫu — 1.665 đoạn văn)
+### 1. Retrieval Performance (3,814 Queries — 1,665 Passages)
 
-| Phương pháp Truy hồi | Recall@1 (%) | Recall@3 (%) | Recall@5 (%) | MRR@10 (%) |
-| :--- | :---: | :---: | :---: | :---: |
-| BM25 (Sparse Lexical) | 71.55 | 85.74 | 89.72 | 79.39 |
-| BGE-M3 (Dense Semantic) | 70.45 | 86.94 | 91.61 | 79.36 |
-| Hybrid Retrieval (BM25 + BGE-M3 via RRF) | 76.59 | 90.90 | 93.97 | 84.21 |
-| **Hybrid + BGE-Reranker-v2-m3 (Đề xuất)** | **87.89** | **95.60** | **96.67** | **91.72** |
+| Retrieval Strategy | Recall@1 (%) | Recall@3 (%) | Recall@5 (%) | MRR@10 (%) | Latency / Query |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| BM25 (Sparse Lexical) | 71.55 | 85.74 | 89.72 | 79.39 | 1.85 ms |
+| BGE-M3 (Dense Semantic) | 70.45 | 86.94 | 91.61 | 79.36 | 2.27 ms |
+| Hybrid Retrieval (BM25 + BGE-M3 via RRF) | 76.59 | 90.90 | 93.97 | 84.21 | 4.12 ms |
+| **Hybrid + BGE-Reranker-v2-m3 (Ours)** | **87.89** | **95.60** | **96.67** | **91.72** | **120.24 ms** |
 
-*Độ trễ trung bình tầng truy hồi lai: **4.12 ms**; tái xếp hạng Cross-Encoder: **116.12 ms**.*
+### 2. End-to-End QA & Hallucination Control (500 Stratified Samples)
 
-### 2. So sánh Chất lượng Hỏi đáp & Khả năng Chống Ảo giác
+| Model / Configuration | Overall EM (%) | Overall F1 (%) | Answerable EM (%) | Abstention Acc (%) | Hallucination Rate (↓) |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| Qwen2.5-3B-Instruct (Zero-shot 4-bit) | 28.00 | 50.19 | 28.24 | 27.45 | 72.55% |
+| PhoBERT-base (Fine-tuned, τ = 0.0) | 47.25 | 57.88 | 51.87 | 36.69 | 63.31% |
+| PhoBERT-base (Fine-tuned, τ = 0.5) | 46.85 | 58.24 | **53.52** | 31.61 | 68.39% |
+| **Qwen2.5-3B + QLoRA (Proposed RAG)** | **49.60** | **62.88** | 40.92 | **69.28** | **30.72%** |
 
-| Mô hình / Cấu hình | Overall EM (%) | Overall F1 (%) | Abstention Acc (Unans.) (%) | Hallucination Rate (↓) (%) |
-| :--- | :---: | :---: | :---: | :---: |
-| Qwen2.5-3B-Instruct (Zero-shot 4-bit) | 28.00 | 50.19 | 27.45 | 72.55 |
-| PhoBERT-base (Fine-tuned Extractive, $t=0.0$) | 47.25 | 57.88 | 36.69 | 63.31 |
-| **Qwen2.5-3B-Instruct + QLoRA (RAG Đề xuất)** | **49.60** | **62.88** | **69.28** | **30.72** |
-
-* **Giảm ảo giác vượt trội:** Tinh chỉnh QLoRA kết hợp dữ liệu cân bằng (câu hỏi có đáp án và không có đáp án) giúp giảm tỷ lệ ảo giác từ **72.55%** xuống còn **30.72%**, đồng thời nâng độ chính xác từ chối câu hỏi ngoài phạm vi từ **27.45%** lên **69.28%**.
-* **Hiệu năng tổng thể:** Hệ thống RAG + QLoRA đạt **49.60% EM** và **62.88% F1**, vượt qua mô hình trích xuất chuyên biệt PhoBERT-base (**47.25% EM**, **57.88% F1**).
+### Key Takeaways & System Trade-offs
+* **Hallucination Mitigation:** Fine-tuning Qwen2.5-3B with 4-bit QLoRA on a balanced 70/30 (answerable/unanswerable) dataset reduces the hallucination rate from **72.55% to 30.72%**, outperforming PhoBERT-base in overall Exact Match (**49.60% vs. 47.25%**) and F1 (**62.88% vs. 57.88%**).
+* **Resource & Latency Footprint (NVIDIA T4):** The entire 4-bit RAG pipeline fits within **7.8 GB VRAM**. While PhoBERT achieves near-instant inference (**144.7 ms** end-to-end), autoregressive decoding in Qwen2.5-3B takes **3.39 s/query**—highlighting a clear latency-vs-faithfulness trade-off for production deployment.
 
 ---
 
-## 🧪 Kiểm thử Tự động (Unit Tests)
+## 🧪 Unit Tests
 
 ```bash
 pytest tests/
 ```
+
+---
+
+## 📚 Citation & Acknowledgments
+
+If you use this codebase or reference our experimental setup, please cite the UIT-ViQuAD 2.0 dataset:
+
+```bibtex
+@inproceedings{nguyen-etal-2020-vietnamese,
+    title = "A Vietnamese Dataset for Evaluating Machine Reading Comprehension",
+    author = "Nguyen, Kiet Van and Nguyen, Duc-Vu and Nguyen, Anh Gia-Tuan and Nguyen, Ngan Luu-Thuy",
+    booktitle = "Proceedings of the 28th International Conference on Computational Linguistics (COLING)",
+    year = "2020",
+    pages = "2595--2605"
+}
+```
+
+**Author:** Tue Anh Nguyen — University of Engineering and Technology, Vietnam National University, Hanoi (VNU-UET).
